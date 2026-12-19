@@ -55,6 +55,7 @@ export function PatientReport() {
         },
         responseValue: sub.responseValue || sub.yesNoNa || '',
         remarks: sub.remarks || '',
+        affectedDrugs: sub.affectedDrugs || [],
         corrective: sub.corrective || '',
         preventive: sub.preventive || '',
         submittedAt: sub.submittedAt,
@@ -221,6 +222,7 @@ export function PatientReport() {
           },
           responseValue: sub.responseValue || sub.yesNoNa || '',
           remarks: sub.remarks || '',
+          affectedDrugs: sub.affectedDrugs || [],
           corrective: sub.corrective || '',
           preventive: sub.preventive || '',
           submittedAt: sub.submittedAt,
@@ -1170,7 +1172,8 @@ export function PatientReport() {
                             {section.items.map((item, itemIndex) => {
                               const label = item.checklistItemId?.label || 'N/A'
                               const responseType = item.checklistItemId?.responseType || 'YES_NO'
-                              const isTextType = responseType === 'TEXT'
+                              const isTextType = responseType === 'TEXT' || responseType === 'DRUG_COUNT'
+                              const isDrugGrid = responseType === 'DRUG_MATRIX'
                               const responseValue = item.responseValue || item.yesNoNa || ''
                               const isYes = !isTextType && (responseValue === 'YES' || responseValue === 'Yes' || responseValue === 'yes')
                               const isNo = !isTextType && (responseValue === 'NO' || responseValue === 'No' || responseValue === 'no')
@@ -1251,6 +1254,14 @@ export function PatientReport() {
                                     }}
                                   >
                                     <span style={{ fontWeight: '500' }}>{itemIndex + 1}.</span> {label}
+                                    {isDrugGrid && (
+                                      // Drug grid rows: YES = no error found (compliant), NO = error in the listed drugs
+                                      <div style={{ fontSize: '8pt', marginTop: '2px', fontWeight: 600, color: isNo ? '#b91c1c' : '#15803d' }}>
+                                        {isNo
+                                          ? `Error found${item.affectedDrugs?.length ? `: Drug ${item.affectedDrugs.join(', ')}` : ''}`
+                                          : 'No error'}
+                                      </div>
+                                    )}
                                   </td>
                                   <td 
                                     className="border border-slate-800 px-1 py-2.5 print:px-0.5 print:py-2 text-center checkbox-cell" 

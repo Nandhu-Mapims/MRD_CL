@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { apiClient } from '../../api/client'
 
+// Keep in sync with backend ChecklistItem.RESPONSE_TYPES
+const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX']
+
 export function SimpleFormBuilder() {
   const [departments, setDepartments] = useState([])
   const [forms, setForms] = useState([])
@@ -307,7 +310,7 @@ export function SimpleFormBuilder() {
           return
         }
         // Ensure responseType is valid
-        const validTypes = ['YES_NO', 'MULTI_SELECT', 'TEXT']
+        const validTypes = RESPONSE_TYPES
         if (item.responseType && !validTypes.includes(item.responseType)) {
           alert(`Invalid response type for item "${item.label}" in section "${section.name}". Must be one of: ${validTypes.join(', ')}`)
           return
@@ -436,7 +439,7 @@ export function SimpleFormBuilder() {
         for (const section of sections) {
           for (const item of section.items) {
             // Ensure responseType is valid
-            const responseType = (item.responseType && ['YES_NO', 'MULTI_SELECT', 'TEXT'].includes(item.responseType)) 
+            const responseType = (item.responseType && RESPONSE_TYPES.includes(item.responseType)) 
               ? item.responseType 
               : 'YES_NO'
             
@@ -473,7 +476,7 @@ export function SimpleFormBuilder() {
           for (const section of sections) {
             for (const item of section.items) {
               // Ensure responseType is valid
-              const responseType = (item.responseType && ['YES_NO', 'MULTI_SELECT', 'TEXT'].includes(item.responseType)) 
+              const responseType = (item.responseType && RESPONSE_TYPES.includes(item.responseType)) 
                 ? item.responseType 
                 : 'YES_NO'
               
@@ -803,6 +806,8 @@ export function SimpleFormBuilder() {
                                   <option value="YES_NO">Yes, No, or N/A</option>
                                   <option value="MULTI_SELECT">Multi Select - Options</option>
                                   <option value="TEXT">Text Box</option>
+                                  <option value="DRUG_COUNT">Number of Drugs (sets drug grid columns)</option>
+                                  <option value="DRUG_MATRIX">Drug Grid - error per Drug 1–10</option>
                                 </select>
                               </div>
                               {(item.responseType === 'MULTI_SELECT') && (

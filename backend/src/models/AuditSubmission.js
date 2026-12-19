@@ -86,6 +86,8 @@ const auditSubmissionSchema = new mongoose.Schema(
     // New flexible response value field
     responseValue: { type: String }, // Stores the actual response (YES/NO, checked/unchecked, text, number, etc.)
     remarks: { type: String },
+    // DRUG_MATRIX items only: drug numbers (1-based) where this error was found
+    affectedDrugs: { type: [Number], default: undefined },
     responsibility: { type: String },
     // Status field kept for backward compatibility but no longer used
     status: { type: String },

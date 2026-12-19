@@ -27,6 +27,7 @@
     "seed:detailed": "node src/scripts/seedDetailedData.js",
     "seed:multidept": "node src/scripts/seedMultiDeptSubmissions.js",
     "seed:ward-unit": "node src/scripts/seedWardUnit.js",
+    "seed:prescription-audits": "node src/scripts/seedPrescriptionAuditForms.js",
     "correct-submission-depts": "node src/scripts/correctSubmissionDepartmentsFromForm.js"
   },
   "keywords": [],
