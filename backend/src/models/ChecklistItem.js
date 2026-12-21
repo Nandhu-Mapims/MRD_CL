@@ -30,7 +30,7 @@ const checklistItemSchema = new mongoose.Schema(
     section: { type: String, trim: true },
     // Response type for the checklist item.
     // DRUG_COUNT: number of drugs on the prescription (1–MAX_DRUGS); sets the column count of DRUG_MATRIX rows in the same form.
-    // DRUG_MATRIX: an error type ticked per drug; stored as YES (no drug ticked) / NO (any ticked) plus affectedDrugs.
+    // DRUG_MATRIX: a question answered per drug; stored as YES (good for every drug) / NO (issue in any) plus affectedDrugs (the NO drugs).
     responseType: {
       type: String,
       enum: RESPONSE_TYPES,

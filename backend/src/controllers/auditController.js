@@ -191,7 +191,7 @@ exports.submitAudit = async (req, res) => {
       });
     }
 
-    // Drug grid items (NCC MERP prescription audit): YES/NO and remarks are derived here from the ticked drugs
+    // Drug grid items (NCC MERP prescription audit): YES/NO and remarks are derived here from the drugs marked NO
     const drugGridError = await normalizeDrugGridItems(items);
     if (drugGridError) {
       return res.status(400).json({ message: drugGridError });

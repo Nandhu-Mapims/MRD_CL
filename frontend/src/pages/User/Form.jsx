@@ -676,7 +676,7 @@ export function Form() {
   const drugCountItem = items.find((it) => it.responseType === 'DRUG_COUNT')
   const hasDrugGrid = items.some((it) => it.responseType === 'DRUG_MATRIX')
   const drugCount = drugCountItem ? parseDrugCount(answers[drugCountItem._id]?.responseValue) : (hasDrugGrid ? MAX_DRUGS : 0)
-  // Ticks beyond the current drug count are kept in state but ignored (e.g. after lowering the count)
+  // NO answers beyond the current drug count are kept in state but ignored (e.g. after lowering the count)
   const activeDrugs = (id) => (answers[id]?.affectedDrugs || []).filter((d) => d <= drugCount)
   const medicationErrorCount = items
     .filter((it) => it.responseType === 'DRUG_MATRIX')
@@ -707,7 +707,7 @@ export function Form() {
     return sectionItems.length > 0 && sectionItems.every((it) => it.responseType === 'DRUG_MATRIX')
   }
 
-  // Paper-style grid: error types down the side, Drug 1..MAX_DRUGS across; a tick marks an error in that drug
+  // Paper-style grid: questions down the side, Drug 1..MAX_DRUGS across. Each cell is YES (good) until tapped to NO (issue in that drug)
   const renderDrugGridSection = (sectionName) => {
     const rows = [...itemsBySection[sectionName]].sort((a, b) => a.order - b.order)
     const sectionErrors = rows.reduce((sum, it) => sum + activeDrugs(it._id).length, 0)
@@ -729,7 +729,7 @@ export function Form() {
             <thead className="bg-slate-100 border-b-2 border-slate-200">
               <tr>
                 <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide w-10">#</th>
-                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide">Error type</th>
+                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide">Checklist question</th>
                 {DRUG_COLUMNS.map((n) => (
                   <th
                     key={n}
@@ -742,24 +742,31 @@ export function Form() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map((it, idx) => {
-                const ticked = activeDrugs(it._id)
-                const rowBg = ticked.length ? 'bg-red-50' : idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
+                const issueDrugs = activeDrugs(it._id)
+                const rowBg = issueDrugs.length ? 'bg-red-50' : idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
                 return (
                   <tr key={it._id} className={`${rowBg} hover:bg-blue-50 transition-colors`}>
                     <td className="px-2 sm:px-3 py-2 align-middle text-slate-500 font-medium">{it.order}</td>
                     <td className="px-2 sm:px-3 py-2 align-middle text-xs sm:text-sm font-medium text-slate-800">{it.label}</td>
                     {DRUG_COLUMNS.map((n) => {
-                      const enabled = n <= drugCount
+                      if (n > drugCount) {
+                        return <td key={n} className="text-center align-middle border-l border-slate-100 text-slate-300">–</td>
+                      }
+                      const isIssue = issueDrugs.includes(n)
                       return (
-                        <td key={n} className="text-center align-middle border-l border-slate-100">
-                          <input
-                            type="checkbox"
-                            className="w-4 h-4 accent-red-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
-                            checked={enabled && ticked.includes(n)}
-                            disabled={!enabled}
-                            onChange={() => toggleDrug(it._id, n)}
-                            aria-label={`${it.label}: Drug ${n}`}
-                          />
+                        <td key={n} className="text-center align-middle border-l border-slate-100 px-1 py-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleDrug(it._id, n)}
+                            aria-label={`${it.label} Drug ${n}: ${isIssue ? 'No' : 'Yes'}`}
+                            className={`w-10 py-1.5 rounded text-xs font-bold border transition-colors ${
+                              isIssue
+                                ? 'bg-red-600 border-red-600 text-white hover:bg-red-700'
+                                : 'bg-green-50 border-green-300 text-green-700 hover:bg-green-100'
+                            }`}
+                          >
+                            {isIssue ? 'No' : 'Yes'}
+                          </button>
                         </td>
                       )
                     })}
@@ -770,7 +777,7 @@ export function Form() {
           </table>
         </div>
         <p className="px-4 py-2 text-[11px] text-slate-500 border-t border-slate-200">
-          Tick a drug only where this error was found. A row with no ticks is recorded as no error.
+          Yes = good, No = issue. Every drug starts as Yes: tap it to change to No where there is an issue. Leave Yes if the question does not apply.
         </p>
       </div>
     )
@@ -853,7 +860,7 @@ export function Form() {
     for (const it of items) {
       const answer = answers[it._id]
       const responseType = it.responseType || 'YES_NO'
-      // Drug grid rows are always answered: no drug ticked means no error
+      // Drug grid rows are always answered: every drug is YES unless changed to NO
       if (responseType === 'DRUG_MATRIX') continue
       const value = (answer?.responseValue || answer?.yesNoNa || '').toString().trim()
       

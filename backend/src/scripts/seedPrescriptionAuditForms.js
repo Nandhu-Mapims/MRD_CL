@@ -1,6 +1,6 @@
 /**
  * Creates or updates the Quality department's prescription audit forms:
- *   1. "NCC MERP - Prescription Audit Checklist": drug grid, error types × Drug 1–10
+ *   1. "NCC MERP - Prescription Audit Checklist": drug grid, questions × Drug 1–10
  *   2. "Prescription Audit Checklist": one prescription per submission, YES/NO per prescribing standard
  *
  * Safe to re-run: each form is matched by name + department, and each item by form + section + order,
@@ -22,12 +22,12 @@ const ChecklistItem = require('../models/ChecklistItem');
 
 // Section names are numbered because the audit form lists sections alphabetically.
 // An item given as a plain string uses the form's defaultType.
+// Every check is a question where YES = good and NO = issue. Never word one the other way round: analytics count YES as compliant.
 const FORMS = [
   {
     name: 'NCC MERP - Prescription Audit Checklist',
     description:
-      'Prescription audit per NCC MERP categories. Tick each drug (Drug 1–10) in which an error type was found; ' +
-      'rows with no drug ticked are recorded as no error.',
+      'Prescription audit per NCC MERP categories. For each drug (Drug 1–10): YES = correct, NO = medication error.',
     defaultType: 'DRUG_MATRIX',
     sections: [
       {
@@ -42,57 +42,57 @@ const FORMS = [
       {
         name: '2. DOCTORS',
         items: [
-          'Incorrect Drug selection',
-          'No / Wrong Dose',
-          'No / Wrong Unit of measurements',
-          'No / Wrong Frequency',
-          'No / Wrong Route',
-          'No / Wrong Concentration',
-          'No / Wrong Rate of administration',
-          'Illegible hand writing',
-          'Non-Approved / Error Prone Abbreviations Used',
-          'Non-Usage of Capital Letters for drug Names',
-          'Non-Usage of Generic Names',
-          'Non-Modification of drug dose keeping in mind drug-drug interaction',
-          'Non-Modification of drug administration/dose/drug keeping in mind food-drug interaction',
+          'Is the correct drug selected?',
+          'Is the dose written and correct?',
+          'Is the unit of measurement written and correct?',
+          'Is the frequency written and correct?',
+          'Is the route written and correct?',
+          'Is the concentration written and correct?',
+          'Is the rate of administration written and correct?',
+          'Is the handwriting legible?',
+          'Is it free of non-approved / error-prone abbreviations?',
+          'Is the drug name written in capital letters?',
+          'Is the generic name used?',
+          'Is the drug dose modified where needed for drug-drug interaction?',
+          'Is the drug / dose / administration modified where needed for food-drug interaction?',
         ],
       },
       {
         name: '3. DOCTORS / NURSES',
         items: [
-          'Wrong formulation Transcribed / Indented',
-          'Wrong Drug Transcribed / Indented',
-          'Wrong Strength Transcribed / Indented',
+          'Is the correct formulation transcribed / indented?',
+          'Is the correct drug transcribed / indented?',
+          'Is the correct strength transcribed / indented?',
         ],
       },
       {
         name: '4. PHARMACIST',
         items: [
-          'Wrong Drug Dispensed',
-          'Wrong Dose Dispensed',
+          'Is the correct drug dispensed?',
+          'Is the correct dose dispensed?',
           // TODO: item 19 was not visible in the source photos — replace with the wording from the paper form and re-run.
           'Item 19 (wording to be confirmed)',
-          'Expired / Near-expiry Drugs Dispensed',
-          'No / Wrong Labelling',
-          'Delay in Dispense > Defined Time',
-          'Generic or Class substitute done without consultation with the Prescribing Doctor',
+          'Is the dispensed drug within expiry (not expired / near-expiry)?',
+          'Is the labelling present and correct?',
+          'Is the drug dispensed within the defined time?',
+          'Is any generic / class substitution done only after consulting the prescribing doctor?',
         ],
       },
       {
         name: '5. NURSES',
         items: [
-          'Wrong Patient',
-          'Dose Omission',
-          'Improper Dose',
-          'Wrong Drug',
-          'Wrong Formulation Administered',
-          'Wrong Route of Administration',
-          'Wrong Rate',
-          'Wrong Duration',
-          'Wrong Time *',
-          'No Documentation of Drug Administration',
-          'Incomplete / Improper Documentation By Nursing Staff **',
-          'Documentation without Administration',
+          'Is the drug given to the correct patient?',
+          'Are all doses given (none omitted)?',
+          'Is the correct dose given?',
+          'Is the correct drug given?',
+          'Is the correct formulation administered?',
+          'Is the correct route of administration used?',
+          'Is the drug given at the correct rate?',
+          'Is the drug given for the correct duration?',
+          'Is the drug given at the correct time? *',
+          'Is the drug administration documented?',
+          'Is the documentation by nursing staff complete and proper? **',
+          'Is administration documented only for drugs actually given?',
         ],
       },
     ],
@@ -100,7 +100,6 @@ const FORMS = [
   },
   {
     // Paper register: one row per audited prescription. Patient name, UHID and audit date come from the form header.
-    // Checks are worded so that YES = compliant, which is what analytics count.
     name: 'Prescription Audit Checklist',
     description: 'Audit of one prescription against prescribing standards. YES = standard met; every NO needs a remark.',
     defaultType: 'YES_NO',
@@ -115,18 +114,18 @@ const FORMS = [
       {
         name: '2. PRESCRIBING STANDARDS',
         items: [
-          { label: "Doctor's signature and Reg. No present", isMandatory: true },
-          { label: 'Prescribed in generic names', isMandatory: true },
-          { label: 'Written in capital letters / legible', isMandatory: true },
-          { label: 'Drug allergy history / status documented', isMandatory: true },
-          { label: 'No error-prone abbreviations used', isMandatory: true },
-          { label: 'Appropriate drug', isMandatory: true },
-          { label: 'Appropriate dose', isMandatory: true },
-          { label: 'Appropriate dose unit', isMandatory: true },
-          { label: 'Appropriate frequency', isMandatory: true },
-          { label: 'Appropriate route of administration (ROA)', isMandatory: true },
-          { label: 'Appropriate duration', isMandatory: true },
-          { label: 'Directions / instructions given', isMandatory: true },
+          { label: "Are the doctor's signature and Reg. No present?", isMandatory: true },
+          { label: 'Is the prescription written in generic names?', isMandatory: true },
+          { label: 'Is it written in capital letters and legible?', isMandatory: true },
+          { label: 'Is the drug allergy history / status documented?', isMandatory: true },
+          { label: 'Is it free of error-prone abbreviations?', isMandatory: true },
+          { label: 'Is the drug appropriate?', isMandatory: true },
+          { label: 'Is the dose appropriate?', isMandatory: true },
+          { label: 'Is the dose unit appropriate?', isMandatory: true },
+          { label: 'Is the frequency appropriate?', isMandatory: true },
+          { label: 'Is the route of administration (ROA) appropriate?', isMandatory: true },
+          { label: 'Is the duration appropriate?', isMandatory: true },
+          { label: 'Are directions / instructions given?', isMandatory: true },
         ],
       },
       {
