@@ -807,7 +807,7 @@ export function SimpleFormBuilder() {
                                   <option value="MULTI_SELECT">Multi Select - Options</option>
                                   <option value="TEXT">Text Box</option>
                                   <option value="DRUG_COUNT">Number of Drugs (sets drug grid columns)</option>
-                                  <option value="DRUG_MATRIX">Drug Grid - error per Drug 1–10</option>
+                                  <option value="DRUG_MATRIX">Drug Grid - Yes/No per Drug 1–10</option>
                                 </select>
                               </div>
                               {(item.responseType === 'MULTI_SELECT') && (
