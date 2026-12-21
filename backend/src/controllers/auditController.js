@@ -2,6 +2,54 @@ const AuditSubmission = require('../models/AuditSubmission');
 const Patient = require('../models/Patient');
 const Admission = require('../models/Admission');
 const FormTemplate = require('../models/FormTemplate');
+const ChecklistItem = require('../models/ChecklistItem');
+const mongoose = require('mongoose');
+
+/**
+ * Normalize DRUG_COUNT / DRUG_MATRIX answers in place. Returns an error message, or null when valid.
+ * - DRUG_COUNT must be a whole number from 1 to MAX_DRUGS.
+ * - DRUG_MATRIX: affectedDrugs are deduped, sorted and limited to 1..drug count; responseValue becomes
+ *   YES (no error, counted as compliant) or NO (error found), and remarks list the affected drugs.
+ * - affectedDrugs is dropped from every other item type.
+ */
+async function normalizeDrugGridItems(items) {
+  const ids = items.map((it) => it.checklistItemId).filter((id) => mongoose.isValidObjectId(id));
+  const defs = await ChecklistItem.find({ _id: { $in: ids } }).select('responseType label').lean();
+  const defById = new Map(defs.map((d) => [String(d._id), d]));
+  const typeOf = (it) => defById.get(String(it.checklistItemId))?.responseType;
+
+  const { MAX_DRUGS } = ChecklistItem;
+  let drugCount = null;
+  const countItem = items.find((it) => typeOf(it) === 'DRUG_COUNT');
+  if (countItem) {
+    const n = Number(String(countItem.responseValue ?? '').trim());
+    if (!Number.isInteger(n) || n < 1 || n > MAX_DRUGS) {
+      return `Total Number of Drugs must be a whole number from 1 to ${MAX_DRUGS}.`;
+    }
+    drugCount = n;
+    countItem.responseValue = String(n);
+    countItem.yesNoNa = undefined;
+  }
+
+  for (const it of items) {
+    if (typeOf(it) !== 'DRUG_MATRIX') {
+      delete it.affectedDrugs;
+      continue;
+    }
+    const limit = drugCount || MAX_DRUGS;
+    const raw = Array.isArray(it.affectedDrugs) ? it.affectedDrugs : [];
+    const drugs = [...new Set(raw.map(Number))].sort((a, b) => a - b);
+    if (drugs.some((d) => !Number.isInteger(d) || d < 1 || d > limit)) {
+      const label = defById.get(String(it.checklistItemId))?.label || 'drug grid item';
+      return `"${label}": drug numbers must be between 1 and ${limit}.`;
+    }
+    it.affectedDrugs = drugs;
+    it.responseValue = drugs.length ? 'NO' : 'YES';
+    it.yesNoNa = it.responseValue;
+    it.remarks = drugs.length ? `Error in Drug ${drugs.join(', ')}` : '';
+  }
+  return null;
+}
 
 // User submit audit
 exports.submitAudit = async (req, res) => {
@@ -143,6 +191,12 @@ exports.submitAudit = async (req, res) => {
       });
     }
 
+    // Drug grid items (NCC MERP prescription audit): YES/NO and remarks are derived here from the ticked drugs
+    const drugGridError = await normalizeDrugGridItems(items);
+    if (drugGridError) {
+      return res.status(400).json({ message: drugGridError });
+    }
+
     // YES - no remarks needed; NO - remarks required
     for (const it of items) {
       const val = (it.responseValue || it.yesNoNa || '').toString().toUpperCase();
@@ -171,6 +225,7 @@ exports.submitAudit = async (req, res) => {
         yesNoNa: yesNoNaForSchema,
         responseValue: rawVal || it.responseValue || it.yesNoNa || '',
         remarks: it.remarks || '',
+        affectedDrugs: it.affectedDrugs,
         responsibility: it.responsibility || '',
         submittedBy: userId,
         submittedAt: now,

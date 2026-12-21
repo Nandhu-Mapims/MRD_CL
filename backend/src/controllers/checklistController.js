@@ -54,7 +54,7 @@ exports.createChecklistItem = async (req, res) => {
     }
 
     // Validate responseType
-    const validResponseTypes = ['YES_NO', 'MULTI_SELECT', 'TEXT'];
+    const validResponseTypes = ChecklistItem.RESPONSE_TYPES;
     const finalResponseType = responseType || 'YES_NO';
     if (!validResponseTypes.includes(finalResponseType)) {
       return res.status(400).json({ 
@@ -143,7 +143,7 @@ exports.updateChecklistItem = async (req, res) => {
     }
 
     // Validate responseType
-    const validResponseTypes = ['YES_NO', 'MULTI_SELECT', 'TEXT'];
+    const validResponseTypes = ChecklistItem.RESPONSE_TYPES;
     const finalResponseType = responseType || 'YES_NO';
     if (!validResponseTypes.includes(finalResponseType)) {
       return res.status(400).json({ 

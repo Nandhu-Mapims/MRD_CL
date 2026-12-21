@@ -1,5 +1,9 @@
 const mongoose = require('mongoose');
 
+const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX'];
+// Drug columns on the NCC MERP prescription audit sheet
+const MAX_DRUGS = 10;
+
 const checklistItemSchema = new mongoose.Schema(
   {
     label: { type: String, required: true, trim: true },
@@ -24,10 +28,12 @@ const checklistItemSchema = new mongoose.Schema(
     },
     // Section name within the form (e.g., "ADMISSION SLIP", "CONSENT", "OT")
     section: { type: String, trim: true },
-    // Response type for the checklist item
+    // Response type for the checklist item.
+    // DRUG_COUNT: number of drugs on the prescription (1–MAX_DRUGS); sets the column count of DRUG_MATRIX rows in the same form.
+    // DRUG_MATRIX: an error type ticked per drug; stored as YES (no drug ticked) / NO (any ticked) plus affectedDrugs.
     responseType: {
       type: String,
-      enum: ['YES_NO', 'MULTI_SELECT', 'TEXT'],
+      enum: RESPONSE_TYPES,
       default: 'YES_NO',
     },
     // Options for DROPDOWN type (comma-separated or array)
@@ -39,6 +45,10 @@ const checklistItemSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('ChecklistItem', checklistItemSchema);
+const ChecklistItem = mongoose.model('ChecklistItem', checklistItemSchema);
+ChecklistItem.RESPONSE_TYPES = RESPONSE_TYPES;
+ChecklistItem.MAX_DRUGS = MAX_DRUGS;
+
+module.exports = ChecklistItem;
 
 

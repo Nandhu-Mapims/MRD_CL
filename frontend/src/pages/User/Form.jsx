@@ -4,6 +4,26 @@ import { apiClient } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 
 const DRAFT_KEY_PREFIX = 'form_draft_'
+// Drug columns on the NCC MERP prescription audit sheet (keep in sync with ChecklistItem.MAX_DRUGS)
+const MAX_DRUGS = 10
+const DRUG_COLUMNS = Array.from({ length: MAX_DRUGS }, (_, i) => i + 1)
+
+const emptyAnswer = () => ({ yesNoNa: '', responseValue: '', remarks: '', affectedDrugs: [] })
+const answerFromDraft = (draftAns) =>
+  draftAns
+    ? {
+        yesNoNa: draftAns.yesNoNa || '',
+        responseValue: draftAns.responseValue || '',
+        remarks: draftAns.remarks || '',
+        affectedDrugs: Array.isArray(draftAns.affectedDrugs) ? draftAns.affectedDrugs : [],
+      }
+    : emptyAnswer()
+
+// Whole number 1..MAX_DRUGS from a DRUG_COUNT answer, else 0
+const parseDrugCount = (value) => {
+  const n = Number(String(value ?? '').trim())
+  return Number.isInteger(n) && n >= 1 && n <= MAX_DRUGS ? n : 0
+}
 
 export function Form() {
   const { formTemplateId } = useParams()
@@ -101,7 +121,8 @@ export function Form() {
       (a) =>
         (a?.yesNoNa && String(a.yesNoNa).trim()) ||
         (a?.responseValue && String(a.responseValue).trim()) ||
-        (a?.remarks && String(a.remarks).trim())
+        (a?.remarks && String(a.remarks).trim()) ||
+        (Array.isArray(a?.affectedDrugs) && a.affectedDrugs.length > 0)
     )
 
   // Auto-save draft (debounced) for every form/field change so local draft is always up to date
@@ -268,11 +289,7 @@ export function Form() {
             const init = {}
             if (checklist && Array.isArray(checklist) && checklist.length > 0) {
               checklist.forEach((it) => {
-                init[it._id] = {
-                  yesNoNa: '',
-                  responseValue: '',
-                  remarks: '',
-                }
+                init[it._id] = emptyAnswer()
               })
             } else {
               // No items found: form has no checklist items yet (admin adds them in Form Builder)
@@ -305,10 +322,7 @@ export function Form() {
                   setUnitChief(draft.unitChief || '')
                   const merged = {}
                   ;(checklist || []).forEach((it) => {
-                    const draftAns = draft.answers?.[it._id]
-                    merged[it._id] = draftAns
-                      ? { yesNoNa: draftAns.yesNoNa || '', responseValue: draftAns.responseValue || '', remarks: draftAns.remarks || '' }
-                      : { yesNoNa: '', responseValue: '', remarks: '' }
+                    merged[it._id] = answerFromDraft(draft.answers?.[it._id])
                   })
                   setAnswers(merged)
                 }
@@ -600,11 +614,7 @@ export function Form() {
     clearDraft()
     const init = {}
     items.forEach((it) => {
-      init[it._id] = {
-        yesNoNa: '',
-        responseValue: '',
-        remarks: '',
-      }
+      init[it._id] = emptyAnswer()
     })
     setAnswers(init)
   }
@@ -631,10 +641,7 @@ export function Form() {
     // Merge draft answers with current items (form structure may have changed)
     const merged = {}
     items.forEach((it) => {
-      const draftAns = draftToRestore.answers?.[it._id]
-      merged[it._id] = draftAns
-        ? { yesNoNa: draftAns.yesNoNa || '', responseValue: draftAns.responseValue || '', remarks: draftAns.remarks || '' }
-        : { yesNoNa: '', responseValue: '', remarks: '' }
+      merged[it._id] = answerFromDraft(draftToRestore.answers?.[it._id])
     })
     setAnswers(merged)
     setExistingIpidMode(false)
@@ -663,6 +670,110 @@ export function Form() {
       ...prev,
       [id]: { ...(prev[id] || {}), [field]: value },
     }))
+  }
+
+  // Drug grid (NCC MERP prescription audit): the DRUG_COUNT answer sets how many drug columns are usable
+  const drugCountItem = items.find((it) => it.responseType === 'DRUG_COUNT')
+  const hasDrugGrid = items.some((it) => it.responseType === 'DRUG_MATRIX')
+  const drugCount = drugCountItem ? parseDrugCount(answers[drugCountItem._id]?.responseValue) : (hasDrugGrid ? MAX_DRUGS : 0)
+  // Ticks beyond the current drug count are kept in state but ignored (e.g. after lowering the count)
+  const activeDrugs = (id) => (answers[id]?.affectedDrugs || []).filter((d) => d <= drugCount)
+  const medicationErrorCount = items
+    .filter((it) => it.responseType === 'DRUG_MATRIX')
+    .reduce((sum, it) => sum + activeDrugs(it._id).length, 0)
+
+  const toggleDrug = (id, drugNo) => {
+    setAnswers((prev) => {
+      const current = prev[id]?.affectedDrugs || []
+      const next = current.includes(drugNo) ? current.filter((d) => d !== drugNo) : [...current, drugNo].sort((a, b) => a - b)
+      return { ...prev, [id]: { ...(prev[id] || emptyAnswer()), affectedDrugs: next } }
+    })
+  }
+
+  const buildItemPayload = (it) => {
+    const answer = answers[it._id] || emptyAnswer()
+    if (it.responseType === 'DRUG_MATRIX') {
+      const drugs = activeDrugs(it._id)
+      const value = drugs.length ? 'NO' : 'YES'
+      // Server recomputes these; sent so the payload reads the same as other items
+      return { checklistItemId: it._id, responseValue: value, yesNoNa: value, remarks: drugs.length ? `Error in Drug ${drugs.join(', ')}` : '', affectedDrugs: drugs }
+    }
+    const { affectedDrugs: _unused, ...rest } = answer
+    return { checklistItemId: it._id, ...rest }
+  }
+
+  const isDrugGridSection = (sectionName) => {
+    const sectionItems = itemsBySection[sectionName] || []
+    return sectionItems.length > 0 && sectionItems.every((it) => it.responseType === 'DRUG_MATRIX')
+  }
+
+  // Paper-style grid: error types down the side, Drug 1..MAX_DRUGS across; a tick marks an error in that drug
+  const renderDrugGridSection = (sectionName) => {
+    const rows = [...itemsBySection[sectionName]].sort((a, b) => a.order - b.order)
+    const sectionErrors = rows.reduce((sum, it) => sum + activeDrugs(it._id).length, 0)
+    return (
+      <div key={sectionName} className="bg-white/95 backdrop-blur-md rounded-2xl shadow-xl border border-indigo-200/50 overflow-hidden">
+        <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+          <h3 className="font-semibold text-sm text-slate-900">{sectionName}</h3>
+          <span className={`text-xs font-semibold px-2 py-0.5 rounded ${sectionErrors ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+            {sectionErrors} {sectionErrors === 1 ? 'error' : 'errors'}
+          </span>
+        </div>
+        {!drugCount && (
+          <p className="px-4 py-2 text-xs text-amber-800 bg-amber-50 border-b border-amber-200">
+            Enter {drugCountItem ? `"${drugCountItem.label}"` : 'the number of drugs'} above to enable the drug columns.
+          </p>
+        )}
+        <div className="overflow-x-auto -mx-2 sm:mx-0">
+          <table className="w-full min-w-[760px]">
+            <thead className="bg-slate-100 border-b-2 border-slate-200">
+              <tr>
+                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide w-10">#</th>
+                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide">Error type</th>
+                {DRUG_COLUMNS.map((n) => (
+                  <th
+                    key={n}
+                    className={`text-center px-1 py-2 font-bold text-[10px] sm:text-xs w-12 border-l border-slate-200 ${n <= drugCount ? 'text-slate-700' : 'text-slate-300'}`}
+                  >
+                    Drug<br />{n}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((it, idx) => {
+                const ticked = activeDrugs(it._id)
+                const rowBg = ticked.length ? 'bg-red-50' : idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
+                return (
+                  <tr key={it._id} className={`${rowBg} hover:bg-blue-50 transition-colors`}>
+                    <td className="px-2 sm:px-3 py-2 align-middle text-slate-500 font-medium">{it.order}</td>
+                    <td className="px-2 sm:px-3 py-2 align-middle text-xs sm:text-sm font-medium text-slate-800">{it.label}</td>
+                    {DRUG_COLUMNS.map((n) => {
+                      const enabled = n <= drugCount
+                      return (
+                        <td key={n} className="text-center align-middle border-l border-slate-100">
+                          <input
+                            type="checkbox"
+                            className="w-4 h-4 accent-red-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                            checked={enabled && ticked.includes(n)}
+                            disabled={!enabled}
+                            onChange={() => toggleDrug(it._id, n)}
+                            aria-label={`${it.label}: Drug ${n}`}
+                          />
+                        </td>
+                      )
+                    })}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="px-4 py-2 text-[11px] text-slate-500 border-t border-slate-200">
+          Tick a drug only where this error was found. A row with no ticks is recorded as no error.
+        </p>
+      </div>
+    )
   }
 
   const handleSubmit = async (e) => {
@@ -733,10 +844,17 @@ export function Form() {
       return
     }
 
+    if (drugCountItem && hasDrugGrid && !drugCount) {
+      setMessage(`Please enter "${drugCountItem.label}" as a whole number from 1 to ${MAX_DRUGS}`)
+      return
+    }
+
     // Validate responses (YES_NO can be stored in responseValue or yesNoNa)
     for (const it of items) {
       const answer = answers[it._id]
       const responseType = it.responseType || 'YES_NO'
+      // Drug grid rows are always answered: no drug ticked means no error
+      if (responseType === 'DRUG_MATRIX') continue
       const value = (answer?.responseValue || answer?.yesNoNa || '').toString().trim()
       
       // Validate mandatory items
@@ -782,10 +900,7 @@ export function Form() {
         ward: ward.trim(),
         unitNo: unitNo.trim(),
         unitChief: unitChief.trim(),
-        items: items.map((it) => ({
-          checklistItemId: it._id,
-          ...answers[it._id],
-        })),
+        items: items.map(buildItemPayload),
       }
       
       // Create new submission
@@ -1266,7 +1381,7 @@ export function Form() {
         ) : (
           Object.keys(itemsBySection)
             .sort()
-            .map((sectionName) => (
+            .map((sectionName) => isDrugGridSection(sectionName) ? renderDrugGridSection(sectionName) : (
               <div key={sectionName} className="bg-white/95 backdrop-blur-md rounded-2xl shadow-xl border border-indigo-200/50 overflow-hidden">
                 {/* Section Header */}
                 <div className="bg-slate-50 border-b border-slate-200 px-4 py-3">
@@ -1292,8 +1407,8 @@ export function Form() {
                         .map((it, idx) => {
                           const responseType = it.responseType || 'YES_NO'
                           const currentValue = answers[it._id]?.responseValue || answers[it._id]?.yesNoNa || ''
-                          const isTextType = responseType === 'TEXT'
-                          
+                          const isTextType = responseType === 'TEXT' || responseType === 'DRUG_COUNT'
+
                           return (
                             <tr key={it._id} className={`hover:bg-blue-50 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}`}>
                               <td className="px-2 sm:px-4 py-2 sm:py-3 align-top text-slate-500 font-medium">{idx + 1}</td>
@@ -1312,7 +1427,28 @@ export function Form() {
                               </td>
                               <td className="px-2 sm:px-4 py-2 sm:py-3 align-middle" colSpan={isTextType ? 3 : 1}>
                                 {/* Handle different response types */}
-                                {responseType === 'TEXT' ? (
+                                {responseType === 'DRUG_COUNT' ? (
+                                  <div className="flex items-center gap-4 flex-wrap">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={MAX_DRUGS}
+                                      step={1}
+                                      inputMode="numeric"
+                                      className="border-2 border-blue-300 rounded-md w-28 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 transition-all"
+                                      value={answers[it._id]?.responseValue || ''}
+                                      onChange={(e) => updateAnswer(it._id, 'responseValue', e.target.value)}
+                                      placeholder={`1–${MAX_DRUGS}`}
+                                      required={it.isMandatory}
+                                    />
+                                    {hasDrugGrid && (
+                                      <span className="text-sm font-semibold text-slate-700">
+                                        No. of Medication Errors:{' '}
+                                        <span className={medicationErrorCount ? 'text-red-600' : 'text-green-700'}>{medicationErrorCount}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : responseType === 'TEXT' ? (
                                   <textarea
                                     className="border-2 border-blue-300 rounded-md w-full px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 resize-y min-h-[100px] transition-all"
                                     value={answers[it._id]?.responseValue || ''}
