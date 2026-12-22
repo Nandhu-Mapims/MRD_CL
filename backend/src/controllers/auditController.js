@@ -3,6 +3,7 @@ const Patient = require('../models/Patient');
 const Admission = require('../models/Admission');
 const FormTemplate = require('../models/FormTemplate');
 const ChecklistItem = require('../models/ChecklistItem');
+const Department = require('../models/Department');
 const mongoose = require('mongoose');
 
 /**
@@ -51,10 +52,34 @@ async function normalizeDrugGridItems(items) {
   return null;
 }
 
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const findDepartmentByName = (name) => {
+  const trimmed = String(name || '').trim();
+  return trimmed ? Department.findOne({ name: new RegExp(`^${escapeRegex(trimmed)}$`, 'i') }).lean() : null;
+};
+
+/**
+ * OP patients have no IPID, so each OP audit gets a visit ID: one per UHID + department + day (hospital time).
+ * Reports group submissions by ipid, so this ID is stored there.
+ */
+const buildOpVisitId = (uhid, dept, date) => {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date).replace(/-/g, '');
+  return `OP-${uhid}-${day}-${dept.code}`.toUpperCase();
+};
+
+// Visit IDs an OP audit made in the last 24 hours could have (today and yesterday)
+const recentOpVisitIds = (uhid, dept) =>
+  [0, 1].map((daysAgo) => buildOpVisitId(uhid, dept, new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000)));
+
+const OP_DUPLICATE_MESSAGE =
+  'This checklist was already submitted for this patient and department. Please wait 24 hours, or choose a different department.';
+
 // User submit audit
 exports.submitAudit = async (req, res) => {
   try {
-    const { uhid, patientName, departmentId, formTemplateId, items, ward, unitNo, ipid, admissionDate, unitChief, auditDate: auditDateInput, auditTime: auditTimeInput } = req.body;
+    const { uhid, patientName, departmentId, formTemplateId, items, admissionDate, unitChief, auditDate: auditDateInput, auditTime: auditTimeInput } = req.body;
+    let { ward, unitNo, ipid } = req.body;
     // JWT payload uses 'sub' field for user ID, not '_id'
     const userId = req.user?.sub || req.user?._id || req.user?.id;
 
@@ -66,11 +91,30 @@ exports.submitAudit = async (req, res) => {
       return res.status(400).json({ message: 'Missing required fields' });
     }
 
+    const normalizedUHID = uhid.trim().toUpperCase();
+
+    // OP forms: no IPID, ward or unit. Fill them from the chosen department so reports work the same as for in-patients.
+    const formInfo = mongoose.isValidObjectId(formTemplateId)
+      ? await FormTemplate.findById(formTemplateId).select('patientType').lean()
+      : null;
+    const isOpForm = formInfo?.patientType === 'OP';
+    let opDepartment = null;
+    if (isOpForm) {
+      const deptItem = await ChecklistItem.findOne({ formTemplate: formTemplateId, responseType: 'DEPARTMENT', isActive: true }).select('_id').lean();
+      const answer = deptItem && items.find((it) => String(it.checklistItemId) === String(deptItem._id));
+      opDepartment = await findDepartmentByName(answer?.responseValue);
+      if (!opDepartment) {
+        return res.status(400).json({ message: 'Please select the Department.' });
+      }
+      ipid = buildOpVisitId(normalizedUHID, opDepartment, new Date());
+      ward = `OP - ${opDepartment.name}`;
+      unitNo = '-';
+    }
+
     if (!ward || !unitNo) {
       return res.status(400).json({ message: 'Ward and Unit No are required' });
     }
 
-    const normalizedUHID = uhid.trim().toUpperCase();
     const normalizedPatientName = patientName.trim();
 
     // Find or create patient (UHID is lifetime unique - one UHID = one patient)
@@ -122,8 +166,9 @@ exports.submitAudit = async (req, res) => {
         admissionDate: admissionDate ? new Date(admissionDate) : new Date(),
         ward: ward.trim(),
         unitNo: unitNo.trim(),
-        status: 'Admitted',
-        department: departmentId,
+        // OP visits are not admissions in progress. dischargeDate stays empty so they don't count in length-of-stay figures.
+        status: isOpForm ? 'Discharged' : 'Admitted',
+        department: opDepartment?._id || departmentId,
       });
     } else {
       // Use existing admission - IPID is globally unique, one IPID = one patient (UHID)
@@ -168,7 +213,7 @@ exports.submitAudit = async (req, res) => {
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const duplicateQuery = {
       uhid: normalizedUHID,
-      ipid: normalizedIPID,
+      ipid: opDepartment ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) } : normalizedIPID,
       department: departmentForSubmission,
       submittedAt: { $gte: twentyFourHoursAgo },
     };
@@ -181,7 +226,7 @@ exports.submitAudit = async (req, res) => {
 
     if (existingSubmission) {
       return res.status(400).json({
-        message: 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
+        message: isOpForm ? OP_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
         existingSubmission: {
           submittedAt: existingSubmission.submittedAt,
           submittedBy: existingSubmission.submittedBy,
@@ -652,19 +697,23 @@ exports.getSubmissionsByIPID = async (req, res) => {
 // Check if same form was submitted for this UHID+IPID+department within last 24 hours (different forms allowed)
 exports.checkDuplicateSubmission = async (req, res) => {
   try {
-    const { uhid, ipid, departmentId, formTemplateId } = req.query;
+    // OP forms send opDepartment (department name) instead of ipid
+    const { uhid, ipid, departmentId, formTemplateId, opDepartment: opDepartmentName } = req.query;
 
-    if (!uhid || !ipid || !departmentId) {
+    if (!uhid || !(ipid || opDepartmentName) || !departmentId) {
       return res.status(400).json({ message: 'UHID, IPID, and Department ID are required' });
     }
 
     const normalizedUHID = uhid.trim().toUpperCase();
-    const normalizedIPID = ipid.trim().toUpperCase();
+    const opDepartment = await findDepartmentByName(opDepartmentName);
+    if (opDepartmentName && !opDepartment) {
+      return res.status(400).json({ message: 'Department not found' });
+    }
 
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const query = {
       uhid: normalizedUHID,
-      ipid: normalizedIPID,
+      ipid: opDepartment ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) } : ipid.trim().toUpperCase(),
       department: departmentId,
       submittedAt: { $gte: twentyFourHoursAgo },
     };
@@ -679,7 +728,7 @@ exports.checkDuplicateSubmission = async (req, res) => {
     if (existingSubmission) {
       return res.json({
         exists: true,
-        message: 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
+        message: opDepartment ? OP_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
         submittedAt: existingSubmission.submittedAt,
         submittedBy: existingSubmission.submittedBy,
         auditDate: existingSubmission.auditDate,

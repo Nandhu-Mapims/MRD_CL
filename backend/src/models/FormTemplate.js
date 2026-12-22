@@ -28,6 +28,11 @@ const formTemplateSchema = new mongoose.Schema(
         description: { type: String },
       },
     ],
+    // OP forms have no IPID, ward or unit: the auditor picks a department (DEPARTMENT item) and the server creates a visit ID
+    patientType: { type: String, enum: ['IP', 'OP'], default: 'IP' },
+    // Normally only users from OTHER departments may be assigned (cross audit). When true, the form's own
+    // department may be assigned too: e.g. Quality's forms, which the Quality team uses to audit other departments.
+    allowOwnDepartment: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

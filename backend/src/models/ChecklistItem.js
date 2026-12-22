@@ -1,8 +1,8 @@
 const mongoose = require('mongoose');
 
-const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX'];
-// Drug columns on the NCC MERP prescription audit sheet
-const MAX_DRUGS = 10;
+const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX', 'DEPARTMENT', 'AGE_SEX', 'DATE'];
+// Most drugs one NCC MERP prescription audit can hold (the paper sheet has 10; keep in sync with Form.jsx)
+const MAX_DRUGS = 50;
 
 const checklistItemSchema = new mongoose.Schema(
   {
@@ -31,6 +31,8 @@ const checklistItemSchema = new mongoose.Schema(
     // Response type for the checklist item.
     // DRUG_COUNT: number of drugs on the prescription (1–MAX_DRUGS); sets the column count of DRUG_MATRIX rows in the same form.
     // DRUG_MATRIX: a question answered per drug; stored as YES (good for every drug) / NO (issue in any) plus affectedDrugs (the NO drugs).
+    // DEPARTMENT: dropdown of hospital departments, stored as the department name.
+    // AGE_SEX: age + unit + sex, stored like "45 YEARS / MALE". DATE: date picker, stored as DD-MM-YYYY.
     responseType: {
       type: String,
       enum: RESPONSE_TYPES,

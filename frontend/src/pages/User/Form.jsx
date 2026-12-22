@@ -4,9 +4,10 @@ import { apiClient } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 
 const DRAFT_KEY_PREFIX = 'form_draft_'
-// Drug columns on the NCC MERP prescription audit sheet (keep in sync with ChecklistItem.MAX_DRUGS)
-const MAX_DRUGS = 10
-const DRUG_COLUMNS = Array.from({ length: MAX_DRUGS }, (_, i) => i + 1)
+// Most drugs one NCC MERP prescription audit can hold (keep in sync with ChecklistItem.MAX_DRUGS)
+const MAX_DRUGS = 50
+// Columns always shown, as on the paper sheet; the grid widens when more drugs are entered
+const MIN_DRUG_COLUMNS = 10
 
 const emptyAnswer = () => ({ yesNoNa: '', responseValue: '', remarks: '', affectedDrugs: [] })
 const answerFromDraft = (draftAns) =>
@@ -24,6 +25,31 @@ const parseDrugCount = (value) => {
   const n = Number(String(value ?? '').trim())
   return Number.isInteger(n) && n >= 1 && n <= MAX_DRUGS ? n : 0
 }
+
+const AGE_UNITS = ['Years', 'Months', 'Days']
+const SEXES = ['Male', 'Female', 'Other']
+
+// AGE_SEX answers are stored as text, e.g. "45 Years / Male". Also reads older free text such as "45/M".
+const parseAgeSex = (value) => {
+  const text = String(value || '').trim()
+  const unit = text.match(/(year|month|day)s?/i)?.[1]?.toLowerCase()
+  const sex = text.match(/(?:^|[^a-z])(female|male|other|f|m)$/i)?.[1]?.toLowerCase()
+  return {
+    age: text.match(/^\d{1,3}/)?.[0] || '',
+    unit: AGE_UNITS.find((u) => unit && u.toLowerCase().startsWith(unit)) || 'Years',
+    sex: SEXES.find((s) => sex && s.toLowerCase().startsWith(sex)) || '',
+  }
+}
+const formatAgeSex = ({ age, unit, sex }) => [age && `${age} ${unit}`, sex].filter(Boolean).join(' / ')
+
+// DATE answers are stored as DD-MM-YYYY so reports read naturally; the date input needs YYYY-MM-DD
+const swapDate = (value, pattern) => {
+  const m = String(value || '').match(pattern)
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : ''
+}
+const toInputDate = (value) => swapDate(value, /^(\d{2})-(\d{2})-(\d{4})$/)
+const fromInputDate = (value) => swapDate(value, /^(\d{4})-(\d{2})-(\d{2})$/)
+const todayInputDate = () => new Intl.DateTimeFormat('en-CA').format(new Date())
 
 export function Form() {
   const { formTemplateId } = useParams()
@@ -48,6 +74,7 @@ export function Form() {
   const [chiefDoctors, setChiefDoctors] = useState([])
   const [wards, setWards] = useState([])
   const [units, setUnits] = useState([])
+  const [departments, setDepartments] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [showSuccessModal, setShowSuccessModal] = useState(false)
@@ -263,6 +290,7 @@ export function Form() {
             }) || null
           : null
         setDepartment(userDept)
+        setDepartments((depts || []).filter((d) => d.isActive !== false))
         console.log('User department found:', userDept)
 
         // Load checklist items for this form template
@@ -467,10 +495,15 @@ export function Form() {
     }
   }, [existingIpidMode, existingIpidAdmissionUhid, uhid])
 
+  // OP forms have no IPID, ward or unit: the Department dropdown (a DEPARTMENT item) replaces them in the patient details
+  const isOpForm = formTemplate?.patientType === 'OP'
+  const opDepartmentItem = isOpForm ? items.find((it) => it.responseType === 'DEPARTMENT') : null
+  const opDepartment = opDepartmentItem ? answers[opDepartmentItem._id]?.responseValue || '' : ''
+
   // Check for duplicate submission when UHID and IPID are entered (use same department as submit: form's department)
   useEffect(() => {
     const checkDuplicate = async () => {
-      if (!uhid.trim() || !ipid.trim() || loading) {
+      if (!uhid.trim() || !(isOpForm ? opDepartment : ipid.trim()) || loading) {
         setDuplicateExists(false)
         setDuplicateMessage('')
         setLastDuplicateSubmittedAt(null)
@@ -510,9 +543,10 @@ export function Form() {
       try {
         const params = new URLSearchParams({
           uhid: uhid.trim().toUpperCase(),
-          ipid: ipid.trim().toUpperCase(),
           departmentId: departmentIdForCheck,
         })
+        if (isOpForm) params.set('opDepartment', opDepartment)
+        else params.set('ipid', ipid.trim().toUpperCase())
         if (formTemplateId) params.set('formTemplateId', formTemplateId)
         const response = await apiClient.get(`/audits/check-duplicate?${params.toString()}`)
         
@@ -561,7 +595,7 @@ export function Form() {
     }, 500) // Wait 500ms after user stops typing
 
     return () => clearTimeout(timeoutId)
-  }, [uhid, ipid, user, loading, formTemplateId, formTemplate])
+  }, [uhid, ipid, user, loading, formTemplateId, formTemplate, isOpForm, opDepartment])
 
   // 24h countdown: update every second when duplicate exists; when elapsed, allow submit again
   useEffect(() => {
@@ -658,7 +692,7 @@ export function Form() {
   }
 
   // Group items by section
-  const itemsBySection = items.reduce((acc, item) => {
+  const itemsBySection = items.filter((it) => it !== opDepartmentItem).reduce((acc, item) => {
     const section = item.section || 'Other'
     if (!acc[section]) acc[section] = []
     acc[section].push(item)
@@ -678,6 +712,7 @@ export function Form() {
   const drugCount = drugCountItem ? parseDrugCount(answers[drugCountItem._id]?.responseValue) : (hasDrugGrid ? MAX_DRUGS : 0)
   // NO answers beyond the current drug count are kept in state but ignored (e.g. after lowering the count)
   const activeDrugs = (id) => (answers[id]?.affectedDrugs || []).filter((d) => d <= drugCount)
+  const drugColumns = Array.from({ length: Math.max(MIN_DRUG_COLUMNS, drugCount) }, (_, i) => i + 1)
   const medicationErrorCount = items
     .filter((it) => it.responseType === 'DRUG_MATRIX')
     .reduce((sum, it) => sum + activeDrugs(it._id).length, 0)
@@ -699,6 +734,9 @@ export function Form() {
       return { checklistItemId: it._id, responseValue: value, yesNoNa: value, remarks: drugs.length ? `Error in Drug ${drugs.join(', ')}` : '', affectedDrugs: drugs }
     }
     const { affectedDrugs: _unused, ...rest } = answer
+    // Save only what the field shows, not leftover free text from an older draft
+    if (it.responseType === 'AGE_SEX') rest.responseValue = formatAgeSex(parseAgeSex(rest.responseValue))
+    if (it.responseType === 'DATE') rest.responseValue = fromInputDate(toInputDate(rest.responseValue))
     return { checklistItemId: it._id, ...rest }
   }
 
@@ -707,7 +745,7 @@ export function Form() {
     return sectionItems.length > 0 && sectionItems.every((it) => it.responseType === 'DRUG_MATRIX')
   }
 
-  // Paper-style grid: questions down the side, Drug 1..MAX_DRUGS across. Each cell is YES (good) until tapped to NO (issue in that drug)
+  // Paper-style grid: questions down the side, drugs across. Each cell is YES (good) until tapped to NO (issue in that drug)
   const renderDrugGridSection = (sectionName) => {
     const rows = [...itemsBySection[sectionName]].sort((a, b) => a.order - b.order)
     const sectionErrors = rows.reduce((sum, it) => sum + activeDrugs(it._id).length, 0)
@@ -725,12 +763,12 @@ export function Form() {
           </p>
         )}
         <div className="overflow-x-auto -mx-2 sm:mx-0">
-          <table className="w-full min-w-[760px]">
+          <table className="w-full" style={{ minWidth: `${280 + drugColumns.length * 48}px` }}>
             <thead className="bg-slate-100 border-b-2 border-slate-200">
               <tr>
                 <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide w-10">#</th>
-                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide">Checklist question</th>
-                {DRUG_COLUMNS.map((n) => (
+                <th className="text-left px-2 sm:px-3 py-2 font-bold text-[10px] sm:text-xs text-slate-700 uppercase tracking-wide sticky left-0 z-10 bg-slate-100 min-w-[150px] sm:min-w-[260px]">Checklist question</th>
+                {drugColumns.map((n) => (
                   <th
                     key={n}
                     className={`text-center px-1 py-2 font-bold text-[10px] sm:text-xs w-12 border-l border-slate-200 ${n <= drugCount ? 'text-slate-700' : 'text-slate-300'}`}
@@ -747,8 +785,8 @@ export function Form() {
                 return (
                   <tr key={it._id} className={`${rowBg} hover:bg-blue-50 transition-colors`}>
                     <td className="px-2 sm:px-3 py-2 align-middle text-slate-500 font-medium">{it.order}</td>
-                    <td className="px-2 sm:px-3 py-2 align-middle text-xs sm:text-sm font-medium text-slate-800">{it.label}</td>
-                    {DRUG_COLUMNS.map((n) => {
+                    <td className="px-2 sm:px-3 py-2 align-middle text-xs sm:text-sm font-medium text-slate-800 sticky left-0 z-10 bg-inherit">{it.label}</td>
+                    {drugColumns.map((n) => {
                       if (n > drugCount) {
                         return <td key={n} className="text-center align-middle border-l border-slate-100 text-slate-300">–</td>
                       }
@@ -791,12 +829,16 @@ export function Form() {
       return
     }
 
-    if (!ipid.trim()) {
+    if (isOpForm && !opDepartment) {
+      setMessage('Please select the Department')
+      return
+    }
+    if (!isOpForm && !ipid.trim()) {
       setMessage('Please enter IPID (In-Patient ID)')
       return
     }
     // IPID must be "IP" followed by at least one digit (e.g. IP0001)
-    if (!/^IP\d+$/i.test(ipid.trim())) {
+    if (!isOpForm && !/^IP\d+$/i.test(ipid.trim())) {
       setMessage('IPID must be IP followed by numbers (e.g. IP0001)')
       return
     }
@@ -804,11 +846,11 @@ export function Form() {
       setMessage('Please enter Patient Name')
       return
     }
-    if (!ward.trim()) {
+    if (!isOpForm && !ward.trim()) {
       setMessage('Please enter Ward')
       return
     }
-    if (!unitNo.trim()) {
+    if (!isOpForm && !unitNo.trim()) {
       setMessage('Please enter Unit No')
       return
     }
@@ -902,10 +944,9 @@ export function Form() {
         departmentId: departmentIdForSubmit,
         formTemplateId: formTemplateId,
         uhid: uhid.trim(),
-        ipid: ipid.trim(),
         patientName: patientName.trim(),
-        ward: ward.trim(),
-        unitNo: unitNo.trim(),
+        // OP forms: the server fills these in from the chosen department
+        ...(isOpForm ? {} : { ipid: ipid.trim(), ward: ward.trim(), unitNo: unitNo.trim() }),
         unitChief: unitChief.trim(),
         items: items.map(buildItemPayload),
       }
@@ -936,6 +977,55 @@ export function Form() {
       setSubmitting(false)
     }
   }
+
+  // Shown under IPID, or under Department on OP forms
+  const duplicateNotice = (
+    <>
+      {checkingDuplicate && (
+        <div className="text-xs text-indigo-600 mt-1.5 flex items-center gap-2">
+          <span className="inline-block animate-spin rounded-full h-3 w-3 border-2 border-indigo-600 border-t-transparent"></span>
+          Checking for existing submission...
+        </div>
+      )}
+      {(duplicateExists || duplicateCountdown || countdownTimer) && (duplicateMessage || duplicateCountdown || countdownTimer) && (
+        <div className="mt-2 p-3 bg-red-50 border-2 border-red-300 rounded-md text-xs text-red-800">
+          <div className="font-bold mb-1 flex items-center gap-1">
+            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+              <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+            </svg>
+            {duplicateExists ? 'Same checklist: wait 24 hours' : 'You can submit now'}
+          </div>
+          {duplicateMessage && <div className="leading-relaxed">{duplicateMessage}</div>}
+          {countdownTimer && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="text-red-700 font-medium">Time remaining:</span>
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
+                  <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.h).padStart(2, '0')}</span>
+                  <span className="text-[10px] uppercase text-red-700 font-semibold">hrs</span>
+                </span>
+                <span className="text-red-600 font-bold">:</span>
+                <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
+                  <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.m).padStart(2, '0')}</span>
+                  <span className="text-[10px] uppercase text-red-700 font-semibold">min</span>
+                </span>
+                <span className="text-red-600 font-bold">:</span>
+                <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
+                  <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.s).padStart(2, '0')}</span>
+                  <span className="text-[10px] uppercase text-red-700 font-semibold">sec</span>
+                </span>
+              </div>
+            </div>
+          )}
+          {duplicateCountdown && !countdownTimer && (
+            <div className="mt-2 font-mono font-semibold text-red-900 bg-red-100/80 rounded px-2 py-1 inline-block">
+              {duplicateCountdown}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  )
 
   // Show loading state
   if (loading) {
@@ -1165,7 +1255,11 @@ export function Form() {
               </svg>
               <div>
                 <span className="font-semibold">UHID is unique</span> (one per patient).{' '}
-                <span className="font-semibold">IPID is unique</span> (one per admission). The same UHID can have multiple IPIDs (multiple admissions). Same UHID+IPID can be used for different forms; for the same checklist form, wait 24 hours before submitting again.
+                {isOpForm ? (
+                  <>This checklist is for OP patients, so no IPID or ward is needed. For the same patient and department, wait 24 hours before submitting it again.</>
+                ) : (
+                  <><span className="font-semibold">IPID is unique</span> (one per admission). The same UHID can have multiple IPIDs (multiple admissions). Same UHID+IPID can be used for different forms; for the same checklist form, wait 24 hours before submitting again.</>
+                )}
               </div>
             </div>
           </div>
@@ -1195,6 +1289,7 @@ export function Form() {
                   </p>
                 )}
               </div>
+              {!isOpForm && (
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   IPID <span className="text-red-500">*</span>
@@ -1239,50 +1334,9 @@ export function Form() {
                     {ipidExistsMessage}
                   </div>
                 )}
-                {checkingDuplicate && (
-                  <div className="text-xs text-indigo-600 mt-1.5 flex items-center gap-2">
-                    <span className="inline-block animate-spin rounded-full h-3 w-3 border-2 border-indigo-600 border-t-transparent"></span>
-                    Checking for existing submission...
-                  </div>
-                )}
-                {(duplicateExists || duplicateCountdown || countdownTimer) && (duplicateMessage || duplicateCountdown || countdownTimer) && (
-                  <div className="mt-2 p-3 bg-red-50 border-2 border-red-300 rounded-md text-xs text-red-800">
-                    <div className="font-bold mb-1 flex items-center gap-1">
-                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                        <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                      </svg>
-                      {duplicateExists ? 'Same checklist: wait 24 hours' : 'You can submit now'}
-                    </div>
-                    {duplicateMessage && <div className="leading-relaxed">{duplicateMessage}</div>}
-                    {countdownTimer && (
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <span className="text-red-700 font-medium">Time remaining:</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
-                            <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.h).padStart(2, '0')}</span>
-                            <span className="text-[10px] uppercase text-red-700 font-semibold">hrs</span>
-                          </span>
-                          <span className="text-red-600 font-bold">:</span>
-                          <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
-                            <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.m).padStart(2, '0')}</span>
-                            <span className="text-[10px] uppercase text-red-700 font-semibold">min</span>
-                          </span>
-                          <span className="text-red-600 font-bold">:</span>
-                          <span className="inline-flex flex-col items-center bg-red-200 rounded-lg px-3 py-1.5 min-w-[3rem]">
-                            <span className="text-lg font-bold font-mono tabular-nums text-red-900">{String(countdownTimer.s).padStart(2, '0')}</span>
-                            <span className="text-[10px] uppercase text-red-700 font-semibold">sec</span>
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                    {duplicateCountdown && !countdownTimer && (
-                      <div className="mt-2 font-mono font-semibold text-red-900 bg-red-100/80 rounded px-2 py-1 inline-block">
-                        {duplicateCountdown}
-                      </div>
-                    )}
-                  </div>
-                )}
+                {duplicateNotice}
               </div>
+              )}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   Patient Name <span className="text-red-500">*</span>
@@ -1312,6 +1366,30 @@ export function Form() {
                   disabled={duplicateExists || existingIpidMode}
                 />
               </div>
+              {opDepartmentItem && (
+                <div className="space-y-1.5">
+                  <label htmlFor="op-department" className="block text-xs font-semibold text-slate-700">
+                    {opDepartmentItem.label} <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    id="op-department"
+                    value={opDepartment}
+                    onChange={(e) => updateAnswer(opDepartmentItem._id, 'responseValue', e.target.value)}
+                    className={`w-full border rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all ${
+                      duplicateExists ? 'border-red-500 bg-red-50' : 'border-slate-300 hover:border-slate-400'
+                    }`}
+                    required
+                  >
+                    <option value="">Select Department</option>
+                    {departments.map((d) => (
+                      <option key={d._id} value={d.name}>{d.name}</option>
+                    ))}
+                  </select>
+                  {duplicateNotice}
+                </div>
+              )}
+              {!isOpForm && (
+              <>
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   Ward <span className="text-red-500">*</span>
@@ -1350,6 +1428,8 @@ export function Form() {
                   ))}
                 </select>
               </div>
+              </>
+              )}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   Unit Chief <span className="text-red-500">*</span>
@@ -1414,7 +1494,9 @@ export function Form() {
                         .map((it, idx) => {
                           const responseType = it.responseType || 'YES_NO'
                           const currentValue = answers[it._id]?.responseValue || answers[it._id]?.yesNoNa || ''
-                          const isTextType = responseType === 'TEXT' || responseType === 'DRUG_COUNT'
+                          const isTextType = ['TEXT', 'DRUG_COUNT', 'DEPARTMENT', 'AGE_SEX', 'DATE'].includes(responseType)
+                          const ageSex = responseType === 'AGE_SEX' ? parseAgeSex(currentValue) : null
+                          const setAgeSex = (change) => updateAnswer(it._id, 'responseValue', formatAgeSex({ ...ageSex, ...change }))
 
                           return (
                             <tr key={it._id} className={`hover:bg-blue-50 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}`}>
@@ -1449,12 +1531,80 @@ export function Form() {
                                       required={it.isMandatory}
                                     />
                                     {hasDrugGrid && (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateAnswer(it._id, 'responseValue', String(drugCount + 1))}
+                                        disabled={drugCount >= MAX_DRUGS}
+                                        className="border border-indigo-300 bg-indigo-50 text-indigo-700 rounded-md px-3 py-2 text-sm font-semibold hover:bg-indigo-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                      >
+                                        + Add drug
+                                      </button>
+                                    )}
+                                    {hasDrugGrid && (
                                       <span className="text-sm font-semibold text-slate-700">
                                         No. of Medication Errors:{' '}
                                         <span className={medicationErrorCount ? 'text-red-600' : 'text-green-700'}>{medicationErrorCount}</span>
                                       </span>
                                     )}
                                   </div>
+                                ) : responseType === 'AGE_SEX' ? (
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={ageSex.unit === 'Years' ? 120 : 999}
+                                      step={1}
+                                      inputMode="numeric"
+                                      aria-label="Age"
+                                      placeholder="Age"
+                                      className="border-2 border-blue-300 rounded-md w-24 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 transition-all disabled:opacity-50"
+                                      value={ageSex.age}
+                                      onChange={(e) => setAgeSex({ age: e.target.value.replace(/\D/g, '').slice(0, 3) })}
+                                      required={it.isMandatory}
+                                    />
+                                    <select
+                                      aria-label="Age unit"
+                                      className="border-2 border-blue-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 transition-all disabled:opacity-50"
+                                      value={ageSex.unit}
+                                      onChange={(e) => setAgeSex({ unit: e.target.value })}
+                                      disabled={!ageSex.age}
+                                    >
+                                      {AGE_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                                    </select>
+                                    <select
+                                      aria-label="Sex"
+                                      className="border-2 border-blue-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 transition-all disabled:opacity-50"
+                                      value={ageSex.sex}
+                                      onChange={(e) => setAgeSex({ sex: e.target.value })}
+                                      required={it.isMandatory}
+                                    >
+                                      <option value="">Select Sex</option>
+                                      {SEXES.map((s) => <option key={s} value={s}>{s}</option>)}
+                                    </select>
+                                  </div>
+                                ) : responseType === 'DATE' ? (
+                                  <input
+                                    type="date"
+                                    min="2000-01-01"
+                                    max={todayInputDate()}
+                                    aria-label={it.label}
+                                    className="border-2 border-blue-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 transition-all disabled:opacity-50"
+                                    value={toInputDate(currentValue)}
+                                    onChange={(e) => updateAnswer(it._id, 'responseValue', fromInputDate(e.target.value))}
+                                    required={it.isMandatory}
+                                  />
+                                ) : responseType === 'DEPARTMENT' ? (
+                                  <select
+                                    className="border-2 border-slate-300 rounded-md w-full max-w-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white transition-all"
+                                    value={currentValue}
+                                    onChange={(e) => updateAnswer(it._id, 'responseValue', e.target.value)}
+                                    required={it.isMandatory}
+                                  >
+                                    <option value="">Select Department</option>
+                                    {departments.map((d) => (
+                                      <option key={d._id} value={d.name}>{d.name}</option>
+                                    ))}
+                                  </select>
                                 ) : responseType === 'TEXT' ? (
                                   <textarea
                                     className="border-2 border-blue-300 rounded-md w-full px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-blue-50 resize-y min-h-[100px] transition-all"
