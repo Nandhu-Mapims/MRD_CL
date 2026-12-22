@@ -61,19 +61,26 @@ const findDepartmentByName = (name) => {
 
 /**
  * OP patients have no IPID, so each OP audit gets a visit ID: one per UHID + department + day (hospital time).
- * Reports group submissions by ipid, so this ID is stored there.
+ * Audits on forms whose IPID is optional (FormTemplate.ipidOptional) get one too when the IPID is left blank,
+ * with the prefix NOIP and the form's department. Reports group submissions by ipid, so this ID is stored there.
  */
-const buildOpVisitId = (uhid, dept, date) => {
+const buildOpVisitId = (uhid, dept, date, prefix = 'OP') => {
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date).replace(/-/g, '');
-  return `OP-${uhid}-${day}-${dept.code}`.toUpperCase();
+  return `${prefix}-${uhid}-${day}-${dept.code}`.toUpperCase();
 };
 
-// Visit IDs an OP audit made in the last 24 hours could have (today and yesterday)
-const recentOpVisitIds = (uhid, dept) =>
-  [0, 1].map((daysAgo) => buildOpVisitId(uhid, dept, new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000)));
+// Visit IDs an audit made in the last 24 hours could have (today and yesterday)
+const recentOpVisitIds = (uhid, dept, prefix = 'OP') =>
+  [0, 1].map((daysAgo) => buildOpVisitId(uhid, dept, new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000), prefix));
+
+const NO_IPID_PREFIX = 'NOIP';
+// A blank IPID, or just the "IP" prefix the form fills in
+const isBlankIpid = (ipid) => ['', 'IP'].includes(String(ipid || '').trim().toUpperCase());
 
 const OP_DUPLICATE_MESSAGE =
   'This checklist was already submitted for this patient and department. Please wait 24 hours, or choose a different department.';
+const NO_IPID_DUPLICATE_MESSAGE =
+  'This checklist was already submitted for this patient without an IPID. Please wait 24 hours before submitting it again.';
 
 // User submit audit
 exports.submitAudit = async (req, res) => {
@@ -95,9 +102,19 @@ exports.submitAudit = async (req, res) => {
 
     // OP forms: no IPID, ward or unit. Fill them from the chosen department so reports work the same as for in-patients.
     const formInfo = mongoose.isValidObjectId(formTemplateId)
-      ? await FormTemplate.findById(formTemplateId).select('patientType').lean()
+      ? await FormTemplate.findById(formTemplateId).select('patientType ipidOptional departments').lean()
       : null;
     const isOpForm = formInfo?.patientType === 'OP';
+
+    // Analytics "by department" = form's department (the department the form is assigned to), not submitter's department
+    let departmentForSubmission = departmentId;
+    if (formInfo?.departments?.length) {
+      const bodyDeptStr = (departmentId && departmentId.toString) ? departmentId.toString() : String(departmentId);
+      const formDeptIds = formInfo.departments.map((d) => d.toString());
+      if (!formDeptIds.includes(bodyDeptStr)) {
+        departmentForSubmission = formInfo.departments[0];
+      }
+    }
     let opDepartment = null;
     if (isOpForm) {
       const deptItem = await ChecklistItem.findOne({ formTemplate: formTemplateId, responseType: 'DEPARTMENT', isActive: true }).select('_id').lean();
@@ -109,6 +126,16 @@ exports.submitAudit = async (req, res) => {
       ipid = buildOpVisitId(normalizedUHID, opDepartment, new Date());
       ward = `OP - ${opDepartment.name}`;
       unitNo = '-';
+    }
+
+    // IPID left blank on a form where it is optional: use a visit ID for the patient, form department and day
+    let noIpidDepartment = null;
+    if (!isOpForm && formInfo?.ipidOptional && isBlankIpid(ipid)) {
+      noIpidDepartment = await Department.findById(departmentForSubmission).select('code').lean();
+      if (!noIpidDepartment) {
+        return res.status(400).json({ message: 'Form department not found. Please contact your administrator.' });
+      }
+      ipid = buildOpVisitId(normalizedUHID, noIpidDepartment, new Date(), NO_IPID_PREFIX);
     }
 
     if (!ward || !unitNo) {
@@ -166,8 +193,9 @@ exports.submitAudit = async (req, res) => {
         admissionDate: admissionDate ? new Date(admissionDate) : new Date(),
         ward: ward.trim(),
         unitNo: unitNo.trim(),
-        // OP visits are not admissions in progress. dischargeDate stays empty so they don't count in length-of-stay figures.
-        status: isOpForm ? 'Discharged' : 'Admitted',
+        // OP visits (and audits without an IPID) are not admissions in progress.
+        // dischargeDate stays empty so they don't count in length-of-stay figures.
+        status: isOpForm || noIpidDepartment ? 'Discharged' : 'Admitted',
         department: opDepartment?._id || departmentId,
       });
     } else {
@@ -187,21 +215,6 @@ exports.submitAudit = async (req, res) => {
       }
     }
 
-    // Analytics "by department" = form's department (the department the form is assigned to), not submitter's department
-    let departmentForSubmission = departmentId;
-    if (formTemplateId) {
-      const form = await FormTemplate.findById(formTemplateId).select('departments').lean();
-      if (form?.departments?.length) {
-        const bodyDeptStr = (departmentId && departmentId.toString) ? departmentId.toString() : String(departmentId);
-        const formDeptIds = form.departments.map((d) => (d && d._id ? d._id.toString() : d.toString()));
-        if (formDeptIds.includes(bodyDeptStr)) {
-          departmentForSubmission = departmentId;
-        } else {
-          departmentForSubmission = form.departments[0]._id || form.departments[0];
-        }
-      }
-    }
-
     // Audit date and time (for record)
     const now = new Date();
     const auditDateStr = auditDateInput && typeof auditDateInput === 'string' ? auditDateInput.trim() : null;
@@ -213,7 +226,11 @@ exports.submitAudit = async (req, res) => {
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const duplicateQuery = {
       uhid: normalizedUHID,
-      ipid: opDepartment ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) } : normalizedIPID,
+      ipid: opDepartment
+        ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) }
+        : noIpidDepartment
+          ? { $in: recentOpVisitIds(normalizedUHID, noIpidDepartment, NO_IPID_PREFIX) }
+          : normalizedIPID,
       department: departmentForSubmission,
       submittedAt: { $gte: twentyFourHoursAgo },
     };
@@ -226,7 +243,7 @@ exports.submitAudit = async (req, res) => {
 
     if (existingSubmission) {
       return res.status(400).json({
-        message: isOpForm ? OP_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
+        message: isOpForm ? OP_DUPLICATE_MESSAGE : noIpidDepartment ? NO_IPID_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
         existingSubmission: {
           submittedAt: existingSubmission.submittedAt,
           submittedBy: existingSubmission.submittedBy,
@@ -697,10 +714,10 @@ exports.getSubmissionsByIPID = async (req, res) => {
 // Check if same form was submitted for this UHID+IPID+department within last 24 hours (different forms allowed)
 exports.checkDuplicateSubmission = async (req, res) => {
   try {
-    // OP forms send opDepartment (department name) instead of ipid
-    const { uhid, ipid, departmentId, formTemplateId, opDepartment: opDepartmentName } = req.query;
+    // OP forms send opDepartment (department name) instead of ipid; forms with an optional IPID send noIpid=1 when it is blank
+    const { uhid, ipid, departmentId, formTemplateId, opDepartment: opDepartmentName, noIpid } = req.query;
 
-    if (!uhid || !(ipid || opDepartmentName) || !departmentId) {
+    if (!uhid || !(ipid || opDepartmentName || noIpid) || !departmentId) {
       return res.status(400).json({ message: 'UHID, IPID, and Department ID are required' });
     }
 
@@ -710,10 +727,21 @@ exports.checkDuplicateSubmission = async (req, res) => {
       return res.status(400).json({ message: 'Department not found' });
     }
 
+    const noIpidDepartment = !opDepartment && noIpid && mongoose.isValidObjectId(departmentId)
+      ? await Department.findById(departmentId).select('code').lean()
+      : null;
+    if (!opDepartment && !ipid && !noIpidDepartment) {
+      return res.status(400).json({ message: 'Department not found' });
+    }
+
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const query = {
       uhid: normalizedUHID,
-      ipid: opDepartment ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) } : ipid.trim().toUpperCase(),
+      ipid: opDepartment
+        ? { $in: recentOpVisitIds(normalizedUHID, opDepartment) }
+        : noIpidDepartment
+          ? { $in: recentOpVisitIds(normalizedUHID, noIpidDepartment, NO_IPID_PREFIX) }
+          : ipid.trim().toUpperCase(),
       department: departmentId,
       submittedAt: { $gte: twentyFourHoursAgo },
     };
@@ -728,7 +756,7 @@ exports.checkDuplicateSubmission = async (req, res) => {
     if (existingSubmission) {
       return res.json({
         exists: true,
-        message: opDepartment ? OP_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
+        message: opDepartment ? OP_DUPLICATE_MESSAGE : noIpidDepartment ? NO_IPID_DUPLICATE_MESSAGE : 'For the same checklist form, please wait 24 hours from your last submission. You can submit a different form for this admission at any time.',
         submittedAt: existingSubmission.submittedAt,
         submittedBy: existingSubmission.submittedBy,
         auditDate: existingSubmission.auditDate,
