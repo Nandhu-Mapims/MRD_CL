@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { apiClient } from '../../api/client'
 
 // Keep in sync with backend ChecklistItem.RESPONSE_TYPES
-const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX']
+const RESPONSE_TYPES = ['YES_NO', 'MULTI_SELECT', 'TEXT', 'DRUG_COUNT', 'DRUG_MATRIX', 'DEPARTMENT', 'AGE_SEX', 'DATE']
 
 export function SimpleFormBuilder() {
   const [departments, setDepartments] = useState([])
@@ -807,7 +807,10 @@ export function SimpleFormBuilder() {
                                   <option value="MULTI_SELECT">Multi Select - Options</option>
                                   <option value="TEXT">Text Box</option>
                                   <option value="DRUG_COUNT">Number of Drugs (sets drug grid columns)</option>
-                                  <option value="DRUG_MATRIX">Drug Grid - Yes/No per Drug 1–10</option>
+                                  <option value="DRUG_MATRIX">Drug Grid - Yes/No per drug</option>
+                                  <option value="DEPARTMENT">Department (dropdown)</option>
+                                  <option value="AGE_SEX">Age / Sex</option>
+                                  <option value="DATE">Date</option>
                                 </select>
                               </div>
                               {(item.responseType === 'MULTI_SELECT') && (

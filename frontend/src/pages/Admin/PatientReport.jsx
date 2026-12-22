@@ -1172,7 +1172,7 @@ export function PatientReport() {
                             {section.items.map((item, itemIndex) => {
                               const label = item.checklistItemId?.label || 'N/A'
                               const responseType = item.checklistItemId?.responseType || 'YES_NO'
-                              const isTextType = responseType === 'TEXT' || responseType === 'DRUG_COUNT'
+                              const isTextType = ['TEXT', 'DRUG_COUNT', 'DEPARTMENT', 'AGE_SEX', 'DATE'].includes(responseType)
                               const isDrugGrid = responseType === 'DRUG_MATRIX'
                               const responseValue = item.responseValue || item.yesNoNa || ''
                               const isYes = !isTextType && (responseValue === 'YES' || responseValue === 'Yes' || responseValue === 'yes')

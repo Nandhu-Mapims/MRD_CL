@@ -93,14 +93,17 @@ export function FormUserAssignment() {
       .filter(Boolean)
   }
 
+  // Forms with allowOwnDepartment (e.g. Quality's audit forms) may also be assigned to their own department's users
+  const canAssignUser = (user, form) => Boolean(form?.allowOwnDepartment) || !userInFormDepartment(user, form)
+
   const handleSelectForm = (form) => {
     setSelectedForm(form)
     const assignedIds = getAssignedUserIds(form)
-    const crossDeptOnly = assignedIds.filter((id) => {
+    const allowedIds = assignedIds.filter((id) => {
       const u = users.find((us) => String(us._id) === String(id))
-      return u && !userInFormDepartment(u, form)
+      return u && canAssignUser(u, form)
     })
-    setSelectedUsers(crossDeptOnly)
+    setSelectedUsers(allowedIds)
     setSearchQuery('')
   }
 
@@ -119,18 +122,62 @@ export function FormUserAssignment() {
   const assignableUsers = users.filter(isAssignable)
   const departmentUsers = assignableUsers.filter((u) => userInFormDepartment(u, selectedForm) && userMatchesSearch(u, searchQuery))
   const otherUsers = assignableUsers.filter((u) => !userInFormDepartment(u, selectedForm) && userMatchesSearch(u, searchQuery))
+  const ownDeptAllowed = Boolean(selectedForm?.allowOwnDepartment)
+  const formDeptNames = (form) =>
+    form?.departments?.map((d) => (typeof d === 'object' ? d.name : '')).filter(Boolean).join(', ') || 'form dept'
 
-  // For left panel: count assigned users (cross-dept only; same-dept are not allowed)
+  // For left panel: count assigned users (cross-dept only, plus own-dept when the form allows it)
   const getAssignedCountsByDept = (form) => {
     const ids = getAssignedUserIds(form)
     let crossDept = 0
     for (const id of ids) {
       const user = users.find((u) => String(u._id) === String(id))
       if (!user) continue
-      if (!userInFormDepartment(user, form)) crossDept++
+      if (canAssignUser(user, form)) crossDept++
     }
     return { crossDept }
   }
+
+  // Checkbox list grouped by designation, then department
+  const renderUserGroups = (list) => (
+    <div className="space-y-4">
+      {groupByDesignationAndDepartment(list).map(({ designation, departments: deptGroups }) => (
+        <div key={designation} className="rounded-lg border border-slate-200 overflow-hidden">
+          <div className="bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 uppercase tracking-wide">
+            {designation}
+          </div>
+          <div className="divide-y divide-slate-100">
+            {deptGroups.map(({ deptName, users: userList }) => (
+              <div key={`${designation}-${deptName}`}>
+                <div className="px-3 py-1.5 bg-slate-50 text-xs font-medium text-slate-600">
+                  {deptName}
+                </div>
+                <div className="space-y-0.5 p-2">
+                  {userList.map((user) => (
+                    <label
+                      key={user._id}
+                      className="flex items-center gap-3 p-2 rounded-lg hover:bg-indigo-50 cursor-pointer border border-transparent hover:border-indigo-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isUserSelected(user._id)}
+                        onChange={() => toggleUser(user._id)}
+                        className="w-5 h-5 text-indigo-700 border-slate-300 rounded focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="font-medium text-slate-800 truncate text-sm">{user.name}</div>
+                        <div className="text-xs text-slate-600 truncate">{user.email}</div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
 
   const handleSave = async () => {
     if (!selectedForm) return
@@ -172,6 +219,7 @@ export function FormUserAssignment() {
             <span><strong>Cross audit only:</strong> Users from a form&apos;s department cannot be assigned to audit that department (e.g. Ortho user cannot audit Ortho).</span>
             <span>• Only users from <strong>other</strong> departments can be assigned to a checklist</span>
             <span>• Department on the form is a label only; access is by assignment only</span>
+            <span>• Exception: forms marked <strong>Own department can audit</strong> (e.g. Quality&apos;s prescription audits) can also be assigned to their own department</span>
           </div>
         </div>
       </div>
@@ -199,6 +247,11 @@ export function FormUserAssignment() {
                   {form.departments?.map((d) => d.name).join(', ') || 'No department'}
                 </div>
                 <div className="text-xs text-slate-500 mt-2 flex flex-wrap gap-1.5 items-center">
+                  {form.allowOwnDepartment && (
+                    <span className="inline-block px-2 py-1 bg-emerald-100 text-emerald-800 rounded font-medium" title="This form's own department can be assigned">
+                      Own department can audit
+                    </span>
+                  )}
                   {(() => {
                     const { crossDept } = getAssignedCountsByDept(form)
                     return crossDept > 0 ? (
@@ -225,7 +278,11 @@ export function FormUserAssignment() {
             </h3>
             {selectedForm && (
               <p className="text-sm text-slate-600 mt-1">
-                Select users from <strong>other</strong> departments only (cross audit). Users from this form&apos;s department cannot be assigned.
+                {ownDeptAllowed ? (
+                  <>This form can be assigned to <strong>{formDeptNames(selectedForm)}</strong> users as well as users from other departments.</>
+                ) : (
+                  <>Select users from <strong>other</strong> departments only (cross audit). Users from this form&apos;s department cannot be assigned.</>
+                )}
               </p>
             )}
           </div>
@@ -250,14 +307,32 @@ export function FormUserAssignment() {
                   </div>
                 ) : (
                   <div className="space-y-4 max-h-[420px] overflow-y-auto">
+                    {/* Forms that allow their own department: those users are assignable, listed first */}
+                    {ownDeptAllowed && (
+                      <div>
+                        <div className="text-xs font-semibold text-slate-700 mb-2 px-2">
+                          {formDeptNames(selectedForm)} users (this form&apos;s own department)
+                        </div>
+                        {departmentUsers.length === 0 ? (
+                          <p className="text-xs text-slate-500 px-2 py-2">
+                            {searchQuery
+                              ? `No ${formDeptNames(selectedForm)} users match your search.`
+                              : `No auditor or chief users in ${formDeptNames(selectedForm)} yet. Create them in Admin → Users with that department.`}
+                          </p>
+                        ) : (
+                          renderUserGroups(departmentUsers)
+                        )}
+                      </div>
+                    )}
+
                     {/* Cross-audit only: same-department users cannot be assigned - show as info only */}
-                    {departmentUsers.length > 0 && (
+                    {!ownDeptAllowed && departmentUsers.length > 0 && (
                       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                         <div className="text-xs font-semibold text-slate-600 mb-1">
                           Users from this form&apos;s department (cannot be assigned – cross audit only)
                         </div>
                         <p className="text-xs text-slate-500">
-                          {departmentUsers.length} user{departmentUsers.length !== 1 ? 's' : ''} in {selectedForm.departments?.map((d) => (typeof d === 'object' ? d.name : '')).filter(Boolean).join(', ') || 'form dept'} – they cannot audit their own department.
+                          {departmentUsers.length} user{departmentUsers.length !== 1 ? 's' : ''} in {formDeptNames(selectedForm)} – they cannot audit their own department.
                         </p>
                       </div>
                     )}
@@ -265,50 +340,14 @@ export function FormUserAssignment() {
                     {/* Assignable: only cross-department users, grouped by designation and department */}
                     <div>
                       <div className="text-xs font-semibold text-slate-700 mb-2 px-2">
-                        Assignable users (other departments only) – by designation and department
+                        {ownDeptAllowed ? 'Users from other departments' : 'Assignable users (other departments only)'} – by designation and department
                       </div>
                       {otherUsers.length === 0 ? (
                         <p className="text-xs text-slate-500 px-2 py-2">
                           {searchQuery ? 'No users from other departments match your search.' : 'No users from other departments. Add auditors/chiefs in other departments to assign.'}
                         </p>
                       ) : (
-                        <div className="space-y-4">
-                          {groupByDesignationAndDepartment(otherUsers).map(({ designation, departments: deptGroups }) => (
-                            <div key={designation} className="rounded-lg border border-slate-200 overflow-hidden">
-                              <div className="bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 uppercase tracking-wide">
-                                {designation}
-                              </div>
-                              <div className="divide-y divide-slate-100">
-                                {deptGroups.map(({ deptName, users: userList }) => (
-                                  <div key={`${designation}-${deptName}`}>
-                                    <div className="px-3 py-1.5 bg-slate-50 text-xs font-medium text-slate-600">
-                                      {deptName}
-                                    </div>
-                                    <div className="space-y-0.5 p-2">
-                                      {userList.map((user) => (
-                                        <label
-                                          key={user._id}
-                                          className="flex items-center gap-3 p-2 rounded-lg hover:bg-indigo-50 cursor-pointer border border-transparent hover:border-indigo-200"
-                                        >
-                                          <input
-                                            type="checkbox"
-                                            checked={isUserSelected(user._id)}
-                                            onChange={() => toggleUser(user._id)}
-                                            className="w-5 h-5 text-indigo-700 border-slate-300 rounded focus:ring-2 focus:ring-indigo-500"
-                                          />
-                                          <div className="flex-1 min-w-0">
-                                            <div className="font-medium text-slate-800 truncate text-sm">{user.name}</div>
-                                            <div className="text-xs text-slate-600 truncate">{user.email}</div>
-                                          </div>
-                                        </label>
-                                      ))}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                        renderUserGroups(otherUsers)
                       )}
                     </div>
                   </div>
@@ -320,7 +359,7 @@ export function FormUserAssignment() {
                     {selectedUsers.length === 0 ? (
                       <span>No users assigned – only explicitly assigned users can access this checklist</span>
                     ) : (
-                      <span>✓ {selectedUsers.length} user(s) assigned (cross-department)</span>
+                      <span>✓ {selectedUsers.length} user(s) assigned{ownDeptAllowed ? '' : ' (cross-department)'}</span>
                     )}
                   </div>
                   <div className="flex gap-2">

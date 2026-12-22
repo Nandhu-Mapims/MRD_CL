@@ -1,7 +1,7 @@
 /**
  * Creates or updates the Quality department's prescription audit forms:
- *   1. "NCC MERP - Prescription Audit Checklist": drug grid, questions × Drug 1–10
- *   2. "Prescription Audit Checklist": one prescription per submission, YES/NO per prescribing standard
+ *   1. "NCC MERP - Prescription Audit Checklist": drug grid, questions × drugs
+ *   2. "Prescription Audit Checklist": OP patients, one prescription per submission, YES/NO per prescribing standard
  *
  * Safe to re-run: each form is matched by name + department, and each item by form + section + order,
  * so relabelling an item here and re-running updates it in place (existing submissions keep pointing at it).
@@ -23,20 +23,22 @@ const ChecklistItem = require('../models/ChecklistItem');
 // Section names are numbered because the audit form lists sections alphabetically.
 // An item given as a plain string uses the form's defaultType.
 // Every check is a question where YES = good and NO = issue. Never word one the other way round: analytics count YES as compliant.
+// Both forms are used by the Quality team itself to audit other departments, so the form's own department
+// may be assigned to them (allowOwnDepartment), unlike the cross-audit rule for other forms.
 const FORMS = [
   {
     name: 'NCC MERP - Prescription Audit Checklist',
     description:
-      'Prescription audit per NCC MERP categories. For each drug (Drug 1–10): YES = correct, NO = medication error.',
+      'Prescription audit per NCC MERP categories. For each drug: YES = correct, NO = medication error.',
     defaultType: 'DRUG_MATRIX',
     sections: [
       {
         name: '1. PRESCRIPTION DETAILS',
         items: [
-          { label: 'Total Number of Drugs', responseType: 'DRUG_COUNT', isMandatory: true },
-          { label: 'Age / Sex', responseType: 'TEXT' },
+          { label: 'Total Number of Drugs', responseType: 'DRUG_COUNT' },
+          { label: 'Age / Sex', responseType: 'AGE_SEX' },
           { label: 'Diagnosis', responseType: 'TEXT' },
-          { label: 'DOP (Date of Prescription)', responseType: 'TEXT' },
+          { label: 'DOP (Date of Prescription)', responseType: 'DATE' },
         ],
       },
       {
@@ -95,37 +97,43 @@ const FORMS = [
           'Is administration documented only for drugs actually given?',
         ],
       },
+      {
+        name: '6. REMARKS',
+        items: [{ label: 'Remarks', responseType: 'TEXT' }],
+      },
     ],
     expectedErrorRows: 35,
   },
   {
     // Paper register: one row per audited prescription. Patient name, UHID and audit date come from the form header.
+    // For OP patients: no IPID, ward or unit. The Department dropdown is shown in the patient details at the top.
     name: 'Prescription Audit Checklist',
+    patientType: 'OP',
     description: 'Audit of one prescription against prescribing standards. YES = standard met; every NO needs a remark.',
     defaultType: 'YES_NO',
     sections: [
       {
         name: '1. PRESCRIPTION DETAILS',
         items: [
-          { label: 'Department (prescribing)', responseType: 'TEXT', isMandatory: true },
+          { label: 'Department', responseType: 'DEPARTMENT' },
           { label: 'Diagnosis', responseType: 'TEXT' },
         ],
       },
       {
         name: '2. PRESCRIBING STANDARDS',
         items: [
-          { label: "Are the doctor's signature and Reg. No present?", isMandatory: true },
-          { label: 'Is the prescription written in generic names?', isMandatory: true },
-          { label: 'Is it written in capital letters and legible?', isMandatory: true },
-          { label: 'Is the drug allergy history / status documented?', isMandatory: true },
-          { label: 'Is it free of error-prone abbreviations?', isMandatory: true },
-          { label: 'Is the drug appropriate?', isMandatory: true },
-          { label: 'Is the dose appropriate?', isMandatory: true },
-          { label: 'Is the dose unit appropriate?', isMandatory: true },
-          { label: 'Is the frequency appropriate?', isMandatory: true },
-          { label: 'Is the route of administration (ROA) appropriate?', isMandatory: true },
-          { label: 'Is the duration appropriate?', isMandatory: true },
-          { label: 'Are directions / instructions given?', isMandatory: true },
+          { label: "Are the doctor's signature and Reg. No present?" },
+          { label: 'Is the prescription written in generic names?' },
+          { label: 'Is it written in capital letters and legible?' },
+          { label: 'Is the drug allergy history / status documented?' },
+          { label: 'Is it free of error-prone abbreviations?' },
+          { label: 'Is the drug appropriate?' },
+          { label: 'Is the dose appropriate?' },
+          { label: 'Is the dose unit appropriate?' },
+          { label: 'Is the frequency appropriate?' },
+          { label: 'Is the route of administration (ROA) appropriate?' },
+          { label: 'Is the duration appropriate?' },
+          { label: 'Are directions / instructions given?' },
         ],
       },
       {
@@ -147,6 +155,8 @@ async function upsertForm(spec, dept) {
   if (form) {
     form.description = spec.description;
     form.sections = sections;
+    form.patientType = spec.patientType || 'IP';
+    form.allowOwnDepartment = true;
     form.isActive = true;
     await form.save();
     console.log(`ℹ️  Updated existing form "${spec.name}" (${form._id})`);
@@ -156,6 +166,8 @@ async function upsertForm(spec, dept) {
       description: spec.description,
       departments: [dept._id],
       isCommon: false,
+      patientType: spec.patientType || 'IP',
+      allowOwnDepartment: true,
       sections,
       isActive: true,
     });
