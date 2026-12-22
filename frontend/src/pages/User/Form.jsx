@@ -205,6 +205,8 @@ export function Form() {
         ])
         console.log('Form template loaded:', form, wardsUnits)
         setFormTemplate(form)
+        // Forms with an optional IPID start blank, not with the IP0001 example
+        if (form?.ipidOptional) setIpid('')
         setWards(wardsUnits?.wards || [])
         setUnits(wardsUnits?.units || [])
 
@@ -343,7 +345,8 @@ export function Form() {
                   setUhid(draft.uhid || '')
                   const draftIpid = draft.ipid || ''
                   const digits = draftIpid.replace(/^IP/i, '').replace(/\D/g, '')
-                  setIpid(draftIpid && draftIpid.toUpperCase().startsWith('IP') ? 'IP' + (digits || '0') : 'IP0001')
+                  if (form?.ipidOptional) setIpid(digits ? 'IP' + digits : '')
+                  else setIpid(draftIpid && draftIpid.toUpperCase().startsWith('IP') ? 'IP' + (digits || '0') : 'IP0001')
                   setPatientName(draft.patientName || '')
                   setWard(draft.ward || '')
                   setUnitNo(draft.unitNo || '')
@@ -435,17 +438,22 @@ export function Form() {
     }
   }
 
+  // Some IP forms (e.g. NCC MERP) let the IPID be left blank; the server then makes a visit ID
+  const ipidOptional = formTemplate?.patientType !== 'OP' && Boolean(formTemplate?.ipidOptional)
+  const ipidBlank = ['', 'IP'].includes(ipid.trim().toUpperCase())
+
   // IPID: enforce "IP" prefix + digits only
   const handleIpidChange = (e) => {
     let raw = e.target.value.toUpperCase()
     if (!raw.startsWith('IP')) raw = 'IP' + raw
     const after = raw.replace(/^IP/, '')
     const digits = after.replace(/\D/g, '')
-    setIpid(digits === '' ? 'IP' : 'IP' + digits)
+    // An optional IPID can be cleared completely
+    setIpid(digits === '' ? (ipidOptional ? '' : 'IP') : 'IP' + digits)
   }
 
   // IPID valid = "IP" + at least one digit (e.g. IP0001)
-  const ipidInvalid = ipid.trim() !== '' && !/^IP\d+$/i.test(ipid.trim())
+  const ipidInvalid = !(ipidOptional && ipidBlank) && ipid.trim() !== '' && !/^IP\d+$/i.test(ipid.trim())
   // IPID is globally unique: when loaded admission's UHID doesn't match form UHID, block submit
   const ipidUhidMismatch = existingIpidMode && existingIpidAdmissionUhid && uhid.trim() !== '' && uhid.trim().toUpperCase() !== existingIpidAdmissionUhid
 
@@ -503,7 +511,7 @@ export function Form() {
   // Check for duplicate submission when UHID and IPID are entered (use same department as submit: form's department)
   useEffect(() => {
     const checkDuplicate = async () => {
-      if (!uhid.trim() || !(isOpForm ? opDepartment : ipid.trim()) || loading) {
+      if (!uhid.trim() || !(isOpForm ? opDepartment : ipid.trim() || ipidOptional) || loading) {
         setDuplicateExists(false)
         setDuplicateMessage('')
         setLastDuplicateSubmittedAt(null)
@@ -546,6 +554,7 @@ export function Form() {
           departmentId: departmentIdForCheck,
         })
         if (isOpForm) params.set('opDepartment', opDepartment)
+        else if (ipidOptional && ipidBlank) params.set('noIpid', '1')
         else params.set('ipid', ipid.trim().toUpperCase())
         if (formTemplateId) params.set('formTemplateId', formTemplateId)
         const response = await apiClient.get(`/audits/check-duplicate?${params.toString()}`)
@@ -595,7 +604,7 @@ export function Form() {
     }, 500) // Wait 500ms after user stops typing
 
     return () => clearTimeout(timeoutId)
-  }, [uhid, ipid, user, loading, formTemplateId, formTemplate, isOpForm, opDepartment])
+  }, [uhid, ipid, user, loading, formTemplateId, formTemplate, isOpForm, opDepartment, ipidOptional, ipidBlank])
 
   // 24h countdown: update every second when duplicate exists; when elapsed, allow submit again
   useEffect(() => {
@@ -630,7 +639,7 @@ export function Form() {
   // Reset form to new mode
   const resetToNewForm = () => {
     setUhid('')
-    setIpid('IP0001')
+    setIpid(ipidOptional ? '' : 'IP0001')
     setPatientName('')
     setWard('')
     setUnitNo('')
@@ -667,7 +676,8 @@ export function Form() {
     setUhid(draftToRestore.uhid || '')
     const draftIpid = draftToRestore.ipid || ''
     const digits = draftIpid.replace(/^IP/i, '').replace(/\D/g, '')
-    setIpid(draftIpid && draftIpid.toUpperCase().startsWith('IP') ? (digits === '' ? 'IP' : 'IP' + digits) : draftIpid || 'IP0001')
+    if (ipidOptional) setIpid(digits ? 'IP' + digits : '')
+    else setIpid(draftIpid && draftIpid.toUpperCase().startsWith('IP') ? (digits === '' ? 'IP' : 'IP' + digits) : draftIpid || 'IP0001')
     setPatientName(draftToRestore.patientName || '')
     setWard(draftToRestore.ward || '')
     setUnitNo(draftToRestore.unitNo || '')
@@ -833,12 +843,12 @@ export function Form() {
       setMessage('Please select the Department')
       return
     }
-    if (!isOpForm && !ipid.trim()) {
+    if (!isOpForm && !ipidOptional && !ipid.trim()) {
       setMessage('Please enter IPID (In-Patient ID)')
       return
     }
-    // IPID must be "IP" followed by at least one digit (e.g. IP0001)
-    if (!isOpForm && !/^IP\d+$/i.test(ipid.trim())) {
+    // IPID must be "IP" followed by at least one digit (e.g. IP0001), unless it is optional and left blank
+    if (!isOpForm && !(ipidOptional && ipidBlank) && !/^IP\d+$/i.test(ipid.trim())) {
       setMessage('IPID must be IP followed by numbers (e.g. IP0001)')
       return
     }
@@ -946,7 +956,8 @@ export function Form() {
         uhid: uhid.trim(),
         patientName: patientName.trim(),
         // OP forms: the server fills these in from the chosen department
-        ...(isOpForm ? {} : { ipid: ipid.trim(), ward: ward.trim(), unitNo: unitNo.trim() }),
+        // A blank optional IPID is sent empty; the server makes a visit ID
+        ...(isOpForm ? {} : { ipid: ipidOptional && ipidBlank ? '' : ipid.trim(), ward: ward.trim(), unitNo: unitNo.trim() }),
         unitChief: unitChief.trim(),
         items: items.map(buildItemPayload),
       }
@@ -1195,7 +1206,7 @@ export function Form() {
           <div className="bg-slate-50 border-b border-slate-200 px-4 py-3">
             <h3 className="text-sm font-semibold text-slate-900">
               Patient Information <span className="text-red-500">*</span>
-              <span className="text-xs font-normal text-slate-600 ml-2">(All fields are mandatory)</span>
+              <span className="text-xs font-normal text-slate-600 ml-2">{ipidOptional ? '(All fields are mandatory except IPID)' : '(All fields are mandatory)'}</span>
             </h3>
           </div>
           <div className="px-4 pt-3">
@@ -1257,6 +1268,8 @@ export function Form() {
                 <span className="font-semibold">UHID is unique</span> (one per patient).{' '}
                 {isOpForm ? (
                   <>This checklist is for OP patients, so no IPID or ward is needed. For the same patient and department, wait 24 hours before submitting it again.</>
+                ) : ipidOptional ? (
+                  <><span className="font-semibold">IPID is optional</span> for this checklist: leave it blank if the patient has none. If you enter one, it must belong to this UHID. For the same checklist, wait 24 hours before submitting again for the same patient.</>
                 ) : (
                   <><span className="font-semibold">IPID is unique</span> (one per admission). The same UHID can have multiple IPIDs (multiple admissions). Same UHID+IPID can be used for different forms; for the same checklist form, wait 24 hours before submitting again.</>
                 )}
@@ -1292,19 +1305,19 @@ export function Form() {
               {!isOpForm && (
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  IPID <span className="text-red-500">*</span>
-                  <span className="ml-1 text-[10px] font-normal text-slate-500">(In-Patient ID)</span>
+                  IPID {!ipidOptional && <span className="text-red-500">*</span>}
+                  <span className="ml-1 text-[10px] font-normal text-slate-500">(In-Patient ID{ipidOptional ? ', optional' : ''})</span>
                 </label>
                 <input
                   type="text"
                   value={ipid}
                   onChange={handleIpidChange}
                   onBlur={handleIpidBlur}
-                  placeholder="IP + numbers (e.g. IP0001)"
+                  placeholder={ipidOptional ? 'Optional: IP + numbers (e.g. IP0001)' : 'IP + numbers (e.g. IP0001)'}
                   className={`w-full border rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all font-mono ${
                     duplicateExists ? 'border-red-500 bg-red-50' : ipidInvalid ? 'border-amber-500 bg-amber-50' : 'border-slate-300 hover:border-slate-400'
                   }`}
-                  required
+                  required={!ipidOptional}
                   pattern="[iI][pP][0-9]+"
                   title="IP followed by numbers (e.g. IP0001)"
                   disabled={duplicateExists}

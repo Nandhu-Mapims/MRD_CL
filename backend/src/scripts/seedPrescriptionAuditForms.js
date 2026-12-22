@@ -28,6 +28,7 @@ const ChecklistItem = require('../models/ChecklistItem');
 const FORMS = [
   {
     name: 'NCC MERP - Prescription Audit Checklist',
+    ipidOptional: true, // IPID may be left blank; ward, unit and unit chief are still asked for
     description:
       'Prescription audit per NCC MERP categories. For each drug: YES = correct, NO = medication error.',
     defaultType: 'DRUG_MATRIX',
@@ -157,6 +158,7 @@ async function upsertForm(spec, dept) {
     form.sections = sections;
     form.patientType = spec.patientType || 'IP';
     form.allowOwnDepartment = true;
+    form.ipidOptional = Boolean(spec.ipidOptional);
     form.isActive = true;
     await form.save();
     console.log(`ℹ️  Updated existing form "${spec.name}" (${form._id})`);
@@ -168,6 +170,7 @@ async function upsertForm(spec, dept) {
       isCommon: false,
       patientType: spec.patientType || 'IP',
       allowOwnDepartment: true,
+      ipidOptional: Boolean(spec.ipidOptional),
       sections,
       isActive: true,
     });

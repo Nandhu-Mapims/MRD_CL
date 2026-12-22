@@ -33,6 +33,9 @@ const formTemplateSchema = new mongoose.Schema(
     // Normally only users from OTHER departments may be assigned (cross audit). When true, the form's own
     // department may be assigned too: e.g. Quality's forms, which the Quality team uses to audit other departments.
     allowOwnDepartment: { type: Boolean, default: false },
+    // IP forms only: IPID may be left blank (e.g. NCC MERP, which also audits patients without an IPID).
+    // The server then creates a visit ID NOIP-<UHID>-<YYYYMMDD>-<DEPT> in its place.
+    ipidOptional: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }
